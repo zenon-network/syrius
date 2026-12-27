@@ -1005,32 +1005,41 @@ void main() {
           // Activity tab + Transaction details sheet.
           await tester.tap(find.byKey(const Key('mobile_nav_activity')));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Sent').last);
+          expect(tester.takeException(), isNull, reason: 'Activity tab');
+          await tester.tap(find.text('Staked').last);
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Activity details');
           Navigator.of(tester.element(find.text('Transaction details'))).pop();
           await tester.pumpAndSettle();
 
           // Earn tab: Staking + create stake drawer, Pillars, Plasma + fuse.
           await tester.tap(find.byKey(const Key('mobile_nav_earn')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Earn Staking');
           await tester.tap(find.byKey(const Key('mobile_open_stake_button')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Create Stake form');
 
           await tester.tap(find.text('Pillars'));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Earn Pillars');
 
           await tester.tap(find.text('Plasma'));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Earn Plasma');
           await tester.tap(find.byKey(const Key('mobile_open_fuse_button')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Fuse Plasma form');
 
           // Settings tab + WalletConnect screen.
           await tester.tap(find.byKey(const Key('mobile_nav_settings')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Settings tab');
           await tester.tap(
             find.byKey(const Key('mobile_settings_wallet_connect_tile')),
           );
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'WalletConnect');
           Navigator.of(
             tester.element(find.byType(MobileWalletConnectScreen)),
           ).pop();
@@ -1994,6 +2003,10 @@ void main() {
 
         await tester.tap(
           find.byKey(const Key('mobile_activity_address_scope_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_scope_all_option')),
         );
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();

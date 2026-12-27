@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -14,38 +15,85 @@ import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Refreshes active-address-scoped wallet BLoCs (Activity, Pillars/Delegation,
-/// and Plasma stats) consistently whenever the user switches the selected
-/// address on mobile.
+/// Rewards, and Plasma stats) consistently whenever the user switches the
+/// selected address on mobile.
+///
+/// Lazy [FetchBloc]s are refreshed ONLY when already instantiated in the widget
+/// tree (or registered in [sl]), matching desktop's
+/// `_refreshFetchBlocIfInitialized` guard so unvisited tabs are not eagerly
+/// instantiated.
 void refreshMobileAddressScopedBlocs(BuildContext context, String address) {
   if (address.isEmpty) {
     return;
   }
   final Address parsed = Address.parse(address);
+  final bool showAllActivity =
+      _tryReadProvider<ShellNavigationController>(
+        context,
+      )?.dashboardAllAddressesFilter.value ??
+      false;
 
-  _tryReadBloc<LatestTransactionsBloc>(
-    context,
-  )?.add(InfiniteListRefreshRequested(address: parsed));
+  _tryReadBloc<LatestTransactionsBloc>(context)?.add(
+    showAllActivity
+        ? const InfiniteListRefreshRequested()
+        : InfiniteListRefreshRequested(address: parsed),
+  );
   _tryReadBloc<PendingTransactionsBloc>(
     context,
   )?.add(InfiniteListRefreshRequested(address: parsed));
-  _tryReadBloc<DelegationStatsBloc>(
+  _refreshFetchBlocIfInitialized<DelegationStatsBloc>(context, parsed);
+  _refreshFetchBlocIfInitialized<PillarsByOwnerBloc>(context, parsed);
+  _refreshFetchBlocIfInitialized<PillarRewardsHistoryBloc>(context, parsed);
+  _refreshFetchBlocIfInitialized<StakingRewardsHistoryBloc>(context, parsed);
+  _refreshFetchBlocIfInitialized<SentinelRewardsHistoryBloc>(context, parsed);
+  _refreshFetchBlocIfInitialized<UncollectedPillarRewardsBloc>(context, parsed);
+  _refreshFetchBlocIfInitialized<UncollectedSentinelRewardsBloc>(
     context,
-  )?.add(FetchRequestData(address: parsed));
-  _tryReadBloc<PillarsByOwnerBloc>(
+    parsed,
+  );
+  _refreshFetchBlocIfInitialized<UncollectedStakingRewardsBloc>(
     context,
-  )?.add(FetchRequestData(address: parsed));
-  _tryReadBloc<PillarRewardsHistoryBloc>(
-    context,
-  )?.add(FetchRequestData(address: parsed));
-  _tryReadBloc<StakingRewardsHistoryBloc>(
-    context,
-  )?.add(FetchRequestData(address: parsed));
-  _tryReadBloc<SentinelRewardsHistoryBloc>(
-    context,
-  )?.add(FetchRequestData(address: parsed));
+    parsed,
+  );
   _tryReadBloc<PlasmaStatsBloc>(
     context,
   )?.add(const InfiniteListRefreshRequested());
+}
+
+void _refreshFetchBlocIfInitialized<T extends FetchBloc<Object>>(
+  BuildContext context,
+  Address address,
+) {
+  InheritedContext<T?>? providerElement;
+  context.visitAncestorElements((Element element) {
+    if (element case final InheritedContext<T?> inherited
+        when element is! InheritedContext<Never?>) {
+      providerElement = inherited;
+      return false;
+    }
+    return true;
+  });
+  final InheritedContext<T?>? found = providerElement;
+  if (found != null) {
+    if (found.hasValue) {
+      found.value?.add(FetchRequestData(address: address));
+    }
+    return;
+  }
+  if (sl.isRegistered<T>()) {
+    sl<T>().add(FetchRequestData(address: address));
+  }
+}
+
+T? _tryReadProvider<T extends Object>(
+  BuildContext context, {
+  bool listen = false,
+}) {
+  try {
+    return Provider.of<T>(context, listen: listen);
+  } on Object {
+    return null;
+  }
 }
 
 T? _tryReadBloc<T extends Object>(BuildContext context) {
@@ -221,7 +269,7 @@ Future<void> showMobileWalletSwitcherSheet({
 /// Preserves the signature [SyriusHeroBanner], mono ZNN/QSR balance stack,
 /// inline [SyriusPlasmaBar], gradient/pill CTA row, tokens card, and pending
 /// transactions card in a single-column touch-first scroll layout.
-class MobileWalletTab extends StatelessWidget {
+class MobileWalletTab extends StatefulWidget {
   /// Creates a [MobileWalletTab].
   const MobileWalletTab({
     required this.network,
@@ -288,7 +336,62 @@ class MobileWalletTab extends StatelessWidget {
   /// Optional backup store override for showing wallet backup badges.
   final WalletBackupStore? backupStore;
 
+  @override
+  State<MobileWalletTab> createState() => _MobileWalletTabState();
+}
+
+class _MobileWalletTabState extends State<MobileWalletTab> {
   static final NumberFormat _amountFormat = NumberFormat('#,##0.####');
+
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
+  FiatPriceService? _fiatPriceService;
+  bool _fiatPollingAcquired = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final AppUiPreferencesNotifier? nextPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    if (!identical(nextPrefs, _uiPrefsNotifier)) {
+      _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+      _uiPrefsNotifier = nextPrefs;
+      _uiPrefsNotifier?.addListener(_syncFiatPolling);
+    }
+    final FiatPriceService? nextFiat =
+        _tryReadProvider<FiatPriceService>(context) ??
+        (sl.isRegistered<FiatPriceService>() ? sl<FiatPriceService>() : null);
+    if (!identical(nextFiat, _fiatPriceService)) {
+      if (_fiatPollingAcquired) {
+        _fiatPriceService?.releasePolling();
+        _fiatPollingAcquired = false;
+      }
+      _fiatPriceService = nextFiat;
+    }
+    _syncFiatPolling();
+  }
+
+  void _syncFiatPolling() {
+    final bool shouldPoll =
+        (_uiPrefsNotifier?.showFiatValues ?? false) &&
+        _fiatPriceService != null;
+    if (shouldPoll && !_fiatPollingAcquired) {
+      _fiatPriceService!.acquirePolling();
+      _fiatPollingAcquired = true;
+    } else if (!shouldPoll && _fiatPollingAcquired) {
+      _fiatPriceService?.releasePolling();
+      _fiatPollingAcquired = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _uiPrefsNotifier?.removeListener(_syncFiatPolling);
+    if (_fiatPollingAcquired) {
+      _fiatPriceService?.releasePolling();
+      _fiatPollingAcquired = false;
+    }
+    super.dispose();
+  }
 
   String _formatBalance(BigInt raw, int decimals, {required bool hidden}) {
     if (hidden) {
@@ -317,7 +420,7 @@ class MobileWalletTab extends StatelessWidget {
         .where((String a) => a.isNotEmpty)
         .toList(growable: false);
     final List<WalletFileEntry> wallets = await loadMobileWalletEntries(
-      listWalletFiles: listWalletFiles,
+      listWalletFiles: widget.listWalletFiles,
       fallbackDisplayName: context.l10n.mainWallet,
     );
     if (!context.mounted) {
@@ -328,7 +431,7 @@ class MobileWalletTab extends StatelessWidget {
     }
     final SyriusThemeTokens tokens = context.syriusTheme;
     final WalletBackupStore resolvedBackupStore =
-        backupStore ?? WalletBackupStore();
+        widget.backupStore ?? WalletBackupStore();
 
     final _MobileSwitcherAction? action =
         await showModalBottomSheet<_MobileSwitcherAction>(
@@ -365,14 +468,14 @@ class MobileWalletTab extends StatelessWidget {
         if (WalletUtils.isSameWalletPath(action._entry.path, kWalletPath)) {
           return;
         }
-        if (onSwitchWalletRequested != null) {
-          await onSwitchWalletRequested!(action._entry);
+        if (widget.onSwitchWalletRequested != null) {
+          await widget.onSwitchWalletRequested!(action._entry);
         } else {
           await WalletUtils.selectWalletPath(action._entry.path);
         }
       case _AddWalletAction():
-        if (onAddWalletPressed != null) {
-          onAddWalletPressed!();
+        if (widget.onAddWalletPressed != null) {
+          widget.onAddWalletPressed!();
         } else {
           Navigator.of(context).push<void>(
             MaterialPageRoute<void>(
@@ -385,8 +488,8 @@ class MobileWalletTab extends StatelessWidget {
   }
 
   WalletBackupStatusCubit? _resolveBackupCubit(BuildContext context) {
-    if (backupStatusCubit != null) {
-      return backupStatusCubit;
+    if (widget.backupStatusCubit != null) {
+      return widget.backupStatusCubit;
     }
     try {
       return context.read<WalletBackupStatusCubit>();
@@ -399,7 +502,7 @@ class MobileWalletTab extends StatelessWidget {
     BuildContext context,
     WalletBackupStatusCubit? backupCubit,
   ) {
-    final VoidCallback? callback = onBackUpPressed;
+    final VoidCallback? callback = widget.onBackUpPressed;
     if (callback != null) {
       callback();
       return;
@@ -408,8 +511,8 @@ class MobileWalletTab extends StatelessWidget {
       openGuidedWalletBackup(
         context: context,
         backupStatusCubit: backupCubit,
-        securityHooks: backupSecurityHooks,
-        confirmSeedBuilder: confirmSeedBuilder,
+        securityHooks: widget.backupSecurityHooks,
+        confirmSeedBuilder: widget.confirmSeedBuilder,
       ),
     );
   }
@@ -417,8 +520,6 @@ class MobileWalletTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
     context.watch<SelectedAddressNotifier>();
     final String selected =
         kSelectedAddress ??
@@ -426,7 +527,11 @@ class MobileWalletTab extends StatelessWidget {
         '';
     final WalletBackupStatusCubit? backupCubit = _resolveBackupCubit(context);
 
-    Widget buildList(WalletBackupStatusState? backupState) {
+    Widget buildList(
+      WalletBackupStatusState? backupState, {
+      required bool hideBalances,
+      required bool showFiatValues,
+    }) {
       final Widget? backupBanner = _buildBackupBanner(
         context,
         tokens,
@@ -435,7 +540,7 @@ class MobileWalletTab extends StatelessWidget {
       );
       return RefreshIndicator(
         color: tokens.znnGreen,
-        onRefresh: onRefreshRequested,
+        onRefresh: widget.onRefreshRequested,
         child: ListView(
           key: const Key('mobile_wallet_tab_list_view'),
           physics: const AlwaysScrollableScrollPhysics(),
@@ -445,13 +550,33 @@ class MobileWalletTab extends StatelessWidget {
               backupBanner,
               const SizedBox(height: 12),
             ],
-            _buildHeroBanner(context, tokens, uiPrefs, selected),
+            _buildHeroBanner(
+              context,
+              tokens,
+              selected: selected,
+              hideBalances: hideBalances,
+              showFiatValues: showFiatValues,
+            ),
+            _MobileInFlightTxCard(selectedAddress: selected),
+            _MobileToCollectCard(
+              selectedAddress: selected,
+              hideBalances: hideBalances,
+              showFiatValues: showFiatValues,
+              fiatPriceService: _fiatPriceService,
+              formatBalance: _formatBalance,
+            ),
             const SizedBox(height: 12),
-            _buildTokensCard(context, tokens, uiPrefs, selected),
+            _buildTokensCard(
+              context,
+              tokens,
+              selected: selected,
+              hideBalances: hideBalances,
+              showFiatValues: showFiatValues,
+            ),
             const SizedBox(height: 12),
             _MobilePendingCard(
               selectedAddress: selected,
-              hideBalances: uiPrefs.hideBalances,
+              hideBalances: hideBalances,
               formatBalance: _formatBalance,
             ),
           ],
@@ -459,14 +584,29 @@ class MobileWalletTab extends StatelessWidget {
       );
     }
 
-    if (backupCubit == null) {
-      return buildList(null);
-    }
-
-    return BlocBuilder<WalletBackupStatusCubit, WalletBackupStatusState>(
-      bloc: backupCubit,
-      builder: (BuildContext context, WalletBackupStatusState backupState) {
-        return buildList(backupState);
+    return Selector<AppUiPreferencesNotifier, (bool, bool)>(
+      selector: (_, AppUiPreferencesNotifier prefs) =>
+          (prefs.hideBalances, prefs.showFiatValues),
+      builder: (BuildContext context, (bool, bool) uiSlice, _) {
+        final bool hideBalances = uiSlice.$1;
+        final bool showFiatValues = uiSlice.$2;
+        if (backupCubit == null) {
+          return buildList(
+            null,
+            hideBalances: hideBalances,
+            showFiatValues: showFiatValues,
+          );
+        }
+        return BlocBuilder<WalletBackupStatusCubit, WalletBackupStatusState>(
+          bloc: backupCubit,
+          builder: (BuildContext context, WalletBackupStatusState backupState) {
+            return buildList(
+              backupState,
+              hideBalances: hideBalances,
+              showFiatValues: showFiatValues,
+            );
+          },
+        );
       },
     );
   }
@@ -611,10 +751,11 @@ class MobileWalletTab extends StatelessWidget {
 
   Widget _buildHeroBanner(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    String selected,
-  ) {
+    SyriusThemeTokens tokens, {
+    required String selected,
+    required bool hideBalances,
+    required bool showFiatValues,
+  }) {
     final String? customLabel = selected.isNotEmpty
         ? kAddressLabelMap[selected]
         : null;
@@ -633,12 +774,12 @@ class MobileWalletTab extends StatelessWidget {
           final String znnFormatted = _formatBalance(
             znnRaw,
             kZnnCoin.decimals,
-            hidden: uiPrefs.hideBalances,
+            hidden: hideBalances,
           );
           final String qsrFormatted = _formatBalance(
             qsrRaw,
             kQsrCoin.decimals,
-            hidden: uiPrefs.hideBalances,
+            hidden: hideBalances,
           );
 
           return Column(
@@ -715,15 +856,17 @@ class MobileWalletTab extends StatelessWidget {
                     ),
                     padding: EdgeInsets.zero,
                     iconSize: 18,
-                    color: uiPrefs.hideBalances
+                    color: hideBalances
                         ? tokens.znnGreen
                         : tokens.textSecondary,
-                    tooltip: uiPrefs.hideBalances
+                    tooltip: hideBalances
                         ? context.l10n.showBalances
                         : context.l10n.hideBalances,
-                    onPressed: uiPrefs.toggleHideBalances,
+                    onPressed: () => context
+                        .read<AppUiPreferencesNotifier>()
+                        .toggleHideBalances(),
                     icon: Icon(
-                      uiPrefs.hideBalances
+                      hideBalances
                           ? Icons.visibility_outlined
                           : Icons.visibility_off_outlined,
                     ),
@@ -787,6 +930,36 @@ class MobileWalletTab extends StatelessWidget {
                   ),
                 ],
               ),
+              if (showFiatValues && _fiatPriceService != null)
+                ListenableBuilder(
+                  listenable: _fiatPriceService!,
+                  builder: (BuildContext context, _) {
+                    final double? usd = _fiatPriceService!.totalDualCoinUsd(
+                      znnRaw: znnRaw,
+                      qsrRaw: qsrRaw,
+                    );
+                    if (usd == null) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        FiatPriceService.formatUsd(
+                          usd,
+                          approximate: true,
+                          hidden: hideBalances,
+                        ),
+                        key: const Key('mobile_wallet_hero_fiat_value'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: tokens.monoStyle(
+                          fontSize: 12,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                    );
+                  },
+                ),
               const SizedBox(height: 14),
               _buildInlinePlasmaMeter(context, tokens, selected),
               const SizedBox(height: 16),
@@ -799,7 +972,7 @@ class MobileWalletTab extends StatelessWidget {
                       icon: Icons.arrow_upward_rounded,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       expanded: true,
-                      onPressed: onSendPressed,
+                      onPressed: widget.onSendPressed,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -810,7 +983,7 @@ class MobileWalletTab extends StatelessWidget {
                       icon: Icons.arrow_downward_rounded,
                       height: 40,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
-                      onPressed: onReceivePressed,
+                      onPressed: widget.onReceivePressed,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -819,7 +992,7 @@ class MobileWalletTab extends StatelessWidget {
                     child: InkWell(
                       key: const Key('mobile_quick_scan_button'),
                       borderRadius: BorderRadius.circular(999),
-                      onTap: onScanQrPressed,
+                      onTap: widget.onScanQrPressed,
                       child: Container(
                         width: 40,
                         height: 40,
@@ -871,22 +1044,23 @@ class MobileWalletTab extends StatelessWidget {
             }
             final int currentPlasma = match?.plasmaInfo.currentPlasma ?? 0;
             final int maxPlasma = math.max(
-              match?.plasmaInfo.maxPlasma ?? 100000,
+              match?.plasmaInfo.maxPlasma ?? kPlasmaHighThreshold,
               1,
             );
             final double progress = (currentPlasma / maxPlasma).clamp(0.0, 1.0);
-            final int estimatedSends = currentPlasma ~/ 21000;
-            final String levelLabel = currentPlasma >= 84000
-                ? 'HIGH'
-                : currentPlasma >= 42000
-                ? 'MED'
-                : currentPlasma > 0
-                ? 'LOW'
-                : 'NONE';
+            final int estimatedSends = currentPlasma ~/ minPlasmaAmount.toInt();
+            final String levelLabel = currentPlasma <= 0
+                ? context.l10n.noneCaps
+                : switch (classifyPlasmaTier(currentPlasma)) {
+                    PlasmaTier.high => context.l10n.highCaps,
+                    PlasmaTier.average => context.l10n.avgCaps,
+                    PlasmaTier.low ||
+                    PlasmaTier.insufficient => context.l10n.lowCaps,
+                  };
 
             return InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: onPlasmaPressed,
+              onTap: widget.onPlasmaPressed,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -904,6 +1078,7 @@ class MobileWalletTab extends StatelessWidget {
                       const SizedBox(width: 8),
                       Text(
                         levelLabel,
+                        key: const Key('mobile_wallet_plasma_level_label'),
                         style: tokens.microLabelStyle(
                           color: currentPlasma > 0
                               ? tokens.textSecondary
@@ -941,13 +1116,16 @@ class MobileWalletTab extends StatelessWidget {
 
   Widget _buildTokensCard(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-    String selected,
-  ) {
+    SyriusThemeTokens tokens, {
+    required String selected,
+    required bool hideBalances,
+    required bool showFiatValues,
+  }) {
     return BlocBuilder<MultipleBalanceBloc, MultipleBalanceState>(
       builder: (BuildContext context, MultipleBalanceState state) {
         final AccountInfo? info = state.data?[selected];
+        final BigInt znnRaw = info?.znn() ?? BigInt.zero;
+        final BigInt qsrRaw = info?.qsr() ?? BigInt.zero;
         final List<BalanceInfoListItem> extraTokens =
             (info?.balanceInfoList ?? <BalanceInfoListItem>[])
                 .where(
@@ -959,71 +1137,111 @@ class MobileWalletTab extends StatelessWidget {
                 )
                 .toList(growable: false);
 
-        return SyriusCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        context.l10n.tokens,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
+        Widget buildCard({String? znnUsdText, String? qsrUsdText}) {
+          return SyriusCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          context.l10n.tokens,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    SyriusStatusBadge(label: '${2 + extraTokens.length}'),
-                  ],
+                      const SizedBox(width: 8),
+                      SyriusStatusBadge(label: '${2 + extraTokens.length}'),
+                    ],
+                  ),
                 ),
-              ),
-              const SyriusDivider(),
-              _buildTokenRow(
-                tokens: tokens,
-                symbol: kZnnCoin.symbol,
-                name: 'Zenon',
-                amount: _formatBalance(
-                  info?.znn() ?? BigInt.zero,
-                  kZnnCoin.decimals,
-                  hidden: uiPrefs.hideBalances,
-                ),
-                accent: tokens.znnGreen,
-              ),
-              const SyriusDivider(),
-              _buildTokenRow(
-                tokens: tokens,
-                symbol: kQsrCoin.symbol,
-                name: 'Quasar',
-                amount: _formatBalance(
-                  info?.qsr() ?? BigInt.zero,
-                  kQsrCoin.decimals,
-                  hidden: uiPrefs.hideBalances,
-                ),
-                accent: tokens.qsrBlue,
-              ),
-              for (final BalanceInfoListItem item in extraTokens) ...<Widget>[
                 const SyriusDivider(),
                 _buildTokenRow(
                   tokens: tokens,
-                  symbol: item.token!.symbol,
-                  name: item.token!.name,
+                  symbol: kZnnCoin.symbol,
+                  name: 'Zenon',
                   amount: _formatBalance(
-                    item.balance ?? BigInt.zero,
-                    item.token!.decimals,
-                    hidden: uiPrefs.hideBalances,
+                    znnRaw,
+                    kZnnCoin.decimals,
+                    hidden: hideBalances,
                   ),
-                  accent: tokens.ztsMagenta,
+                  fiatSubtitle: znnUsdText,
+                  accent: tokens.znnGreen,
                 ),
+                const SyriusDivider(),
+                _buildTokenRow(
+                  tokens: tokens,
+                  symbol: kQsrCoin.symbol,
+                  name: 'Quasar',
+                  amount: _formatBalance(
+                    qsrRaw,
+                    kQsrCoin.decimals,
+                    hidden: hideBalances,
+                  ),
+                  fiatSubtitle: qsrUsdText,
+                  accent: tokens.qsrBlue,
+                ),
+                for (final BalanceInfoListItem item
+                    in extraTokens) ...<Widget>[
+                  const SyriusDivider(),
+                  _buildTokenRow(
+                    tokens: tokens,
+                    symbol: item.token!.symbol,
+                    name: item.token!.name,
+                    amount: _formatBalance(
+                      item.balance ?? BigInt.zero,
+                      item.token!.decimals,
+                      hidden: hideBalances,
+                    ),
+                    accent: tokens.ztsMagenta,
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
+          );
+        }
+
+        if (!showFiatValues || _fiatPriceService == null) {
+          return buildCard();
+        }
+        return ListenableBuilder(
+          listenable: _fiatPriceService!,
+          builder: (BuildContext context, _) {
+            final double? znnUsd = _fiatPriceService!.usdValueForToken(
+              tokenStandard: kZnnCoin.tokenStandard,
+              rawAmount: znnRaw,
+              decimals: kZnnCoin.decimals,
+            );
+            final double? qsrUsd = _fiatPriceService!.usdValueForToken(
+              tokenStandard: kQsrCoin.tokenStandard,
+              rawAmount: qsrRaw,
+              decimals: kQsrCoin.decimals,
+            );
+            return buildCard(
+              znnUsdText: znnUsd != null
+                  ? FiatPriceService.formatUsd(
+                      znnUsd,
+                      approximate: true,
+                      hidden: hideBalances,
+                    )
+                  : null,
+              qsrUsdText: qsrUsd != null
+                  ? FiatPriceService.formatUsd(
+                      qsrUsd,
+                      approximate: true,
+                      hidden: hideBalances,
+                    )
+                  : null,
+            );
+          },
         );
       },
     );
@@ -1035,6 +1253,7 @@ class MobileWalletTab extends StatelessWidget {
     required String name,
     required String amount,
     required Color accent,
+    String? fiatSubtitle,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -1068,23 +1287,470 @@ class MobileWalletTab extends StatelessWidget {
           const SizedBox(width: 8),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 145),
-            child: Text(
-              amount,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.right,
-              style: tokens.monoStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                color: tokens.textPrimary,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Text(
+                  amount,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: tokens.monoStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                if (fiatSubtitle != null)
+                  Text(
+                    fiatSubtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: tokens.monoStyle(
+                      fontSize: 11,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+              ],
             ),
           ),
         ],
       ),
     );
   }
+}
 
+class _MobileInFlightTxCard extends StatelessWidget {
+  const _MobileInFlightTxCard({required this.selectedAddress});
+
+  final String selectedAddress;
+
+  @override
+  Widget build(BuildContext context) {
+    final InFlightTxTracker? tracker =
+        _tryReadProvider<InFlightTxTracker>(context) ??
+        (sl.isRegistered<InFlightTxTracker>() ? sl<InFlightTxTracker>() : null);
+    if (tracker == null) {
+      return const SizedBox.shrink();
+    }
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return ListenableBuilder(
+      listenable: tracker,
+      builder: (BuildContext context, _) {
+        final List<InFlightTx> active = tracker.activeForAddress(
+          selectedAddress,
+        );
+        if (active.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: SyriusCard(
+            key: const Key('mobile_wallet_in_flight_card'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (int i = 0; i < active.length; i++) ...<Widget>[
+                  if (i > 0) const SyriusDivider(),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: tokens.znnGreen,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                active[i].label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                active[i].status == InFlightTxStatus.sending
+                                    ? context.l10n.sendingTransaction
+                                    : context.l10n.waitingForMomentum,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: tokens.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _MobileToCollectCard extends StatefulWidget {
+  const _MobileToCollectCard({
+    required this.selectedAddress,
+    required this.hideBalances,
+    required this.showFiatValues,
+    required this.fiatPriceService,
+    required this.formatBalance,
+  });
+
+  final String selectedAddress;
+  final bool hideBalances;
+  final bool showFiatValues;
+  final FiatPriceService? fiatPriceService;
+  final String Function(BigInt raw, int decimals, {required bool hidden})
+  formatBalance;
+
+  @override
+  State<_MobileToCollectCard> createState() => _MobileToCollectCardState();
+}
+
+class _MobileToCollectCardState extends State<_MobileToCollectCard> {
+  bool _collectingAll = false;
+
+  static (BigInt, BigInt, bool) _rewardAmountsFor(
+    FetchState<UncollectedReward>? state,
+    Address? loadedAddress,
+    String activeAddress,
+    bool Function(UncollectedReward) canCollectPredicate,
+  ) {
+    if (activeAddress.isEmpty ||
+        state is! FetchPopulated<UncollectedReward> ||
+        loadedAddress == null ||
+        loadedAddress.toString() != activeAddress) {
+      return (BigInt.zero, BigInt.zero, false);
+    }
+    final UncollectedReward data = state.data;
+    return (data.znnAmount, data.qsrAmount, canCollectPredicate(data));
+  }
+
+  Future<void> _collectAll(
+    BuildContext context, {
+    required bool hasPillar,
+    required bool hasSentinel,
+    required bool hasStaking,
+    required UncollectedPillarRewardsBloc? pillarBloc,
+    required UncollectedSentinelRewardsBloc? sentinelBloc,
+    required UncollectedStakingRewardsBloc? stakeBloc,
+  }) async {
+    if (_collectingAll || zenon == null || widget.selectedAddress.isEmpty) {
+      return;
+    }
+    setState(() => _collectingAll = true);
+    final String address = widget.selectedAddress;
+    final InFlightTxTracker? tracker =
+        _tryReadProvider<InFlightTxTracker>(context) ??
+        (sl.isRegistered<InFlightTxTracker>() ? sl<InFlightTxTracker>() : null);
+    final SendTransactionBloc txBloc = SendTransactionBloc();
+    final List<(AccountBlockTemplate, String)> requests =
+        <(AccountBlockTemplate, String)>[
+          if (hasPillar)
+            (
+              zenon!.embedded.pillar.collectReward(),
+              context.l10n.collectPillarRewards,
+            ),
+          if (hasSentinel)
+            (
+              zenon!.embedded.sentinel.collectReward(),
+              context.l10n.collectSentinelRewards,
+            ),
+          if (hasStaking)
+            (
+              zenon!.embedded.stake.collectReward(),
+              context.l10n.collectStakingRewards,
+            ),
+        ];
+
+    try {
+      for (final (AccountBlockTemplate block, String reason) in requests) {
+        final String? trackId = tracker?.trackSending(
+          fromAddress: address,
+          label: reason,
+        );
+        final Future<SendTransactionState> resultFuture = txBloc.stream
+            .firstWhere(
+              (SendTransactionState s) =>
+                  s.status == SendTransactionStatus.success ||
+                  s.status == SendTransactionStatus.failure,
+            );
+        txBloc.add(
+          SendTransactionInitiateFromBlock(
+            block: block,
+            fromAddress: address,
+            reasonForGeneratingPlasma: reason,
+            inFlightTrackerId: trackId,
+          ),
+        );
+        final SendTransactionState result = await resultFuture;
+        if (result.status == SendTransactionStatus.failure) {
+          if (trackId != null) {
+            tracker?.markFailed(trackId, error: result.error);
+          }
+          if (result.error != null) {
+            await NotificationUtils.sendNotificationError(
+              result.error!,
+              reason,
+            );
+          }
+          break;
+        }
+        if (trackId != null && result.data != null) {
+          tracker?.markBroadcast(trackId, hash: result.data!.hash);
+        }
+      }
+      if (mounted && context.mounted && kSelectedAddress == address) {
+        final Address parsed = Address.parse(address);
+        if (hasPillar) {
+          pillarBloc?.add(FetchRequestData(address: parsed));
+        }
+        if (hasSentinel) {
+          sentinelBloc?.add(FetchRequestData(address: parsed));
+        }
+        if (hasStaking) {
+          stakeBloc?.add(FetchRequestData(address: parsed));
+        }
+        final List<String> allAddresses = kDefaultAddressList
+            .whereType<String>()
+            .toList(growable: false);
+        if (allAddresses.isNotEmpty) {
+          _tryReadBloc<MultipleBalanceBloc>(
+            context,
+          )?.add(MultipleBalanceFetch(addresses: allAddresses));
+        }
+      }
+    } finally {
+      await txBloc.close();
+      if (mounted) {
+        setState(() => _collectingAll = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final UncollectedPillarRewardsBloc? pillarBloc =
+        _tryReadBloc<UncollectedPillarRewardsBloc>(context);
+    final UncollectedSentinelRewardsBloc? sentinelBloc =
+        _tryReadBloc<UncollectedSentinelRewardsBloc>(context);
+    final UncollectedStakingRewardsBloc? stakeBloc =
+        _tryReadBloc<UncollectedStakingRewardsBloc>(context);
+    if (pillarBloc == null && sentinelBloc == null && stakeBloc == null) {
+      return const SizedBox.shrink();
+    }
+
+    Widget buildBody(
+      (BigInt, BigInt, bool) pillar,
+      (BigInt, BigInt, bool) sentinel,
+      (BigInt, BigInt, bool) stake,
+    ) {
+      final BigInt totalZnn = pillar.$1 + sentinel.$1 + stake.$1;
+      final BigInt totalQsr = pillar.$2 + sentinel.$2 + stake.$2;
+      final bool hasPillar = pillar.$3;
+      final bool hasSentinel = sentinel.$3;
+      final bool hasStaking = stake.$3;
+      final bool hasAny = hasPillar || hasSentinel || hasStaking;
+      if (!hasAny && totalZnn == BigInt.zero && totalQsr == BigInt.zero) {
+        return const SizedBox.shrink();
+      }
+      final SyriusThemeTokens tokens = context.syriusTheme;
+      final String znnStr = widget.formatBalance(
+        totalZnn,
+        kZnnCoin.decimals,
+        hidden: widget.hideBalances,
+      );
+      final String qsrStr = widget.formatBalance(
+        totalQsr,
+        kQsrCoin.decimals,
+        hidden: widget.hideBalances,
+      );
+
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: SyriusCard(
+          key: const Key('mobile_wallet_to_collect_card'),
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.toCollect.toUpperCase(),
+                      style: tokens.microLabelStyle(),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: <Widget>[
+                        if (totalZnn > BigInt.zero || !hasStaking)
+                          Text(
+                            '$znnStr ${kZnnCoin.symbol}',
+                            style: tokens.monoStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.znnGreen,
+                            ),
+                          ),
+                        if (totalQsr > BigInt.zero)
+                          Text(
+                            '$qsrStr ${kQsrCoin.symbol}',
+                            style: tokens.monoStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.qsrBlue,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (widget.showFiatValues &&
+                        widget.fiatPriceService != null)
+                      ListenableBuilder(
+                        listenable: widget.fiatPriceService!,
+                        builder: (BuildContext context, _) {
+                          final double? usd = widget.fiatPriceService!
+                              .totalDualCoinUsd(
+                                znnRaw: totalZnn,
+                                qsrRaw: totalQsr,
+                              );
+                          if (usd == null) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              FiatPriceService.formatUsd(
+                                usd,
+                                approximate: true,
+                                hidden: widget.hideBalances,
+                              ),
+                              style: tokens.monoStyle(
+                                fontSize: 11,
+                                color: tokens.textMuted,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              SyriusGradientButton(
+                key: const Key('mobile_wallet_collect_all_button'),
+                label: context.l10n.collectAll,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                isLoading: _collectingAll,
+                onPressed: hasAny && !_collectingAll
+                    ? () => unawaited(
+                        _collectAll(
+                          context,
+                          hasPillar: hasPillar,
+                          hasSentinel: hasSentinel,
+                          hasStaking: hasStaking,
+                          pillarBloc: pillarBloc,
+                          sentinelBloc: sentinelBloc,
+                          stakeBloc: stakeBloc,
+                        ),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget wrapStake(
+      (BigInt, BigInt, bool) pillar,
+      (BigInt, BigInt, bool) sentinel,
+    ) {
+      if (stakeBloc == null) {
+        return buildBody(pillar, sentinel, (BigInt.zero, BigInt.zero, false));
+      }
+      return BlocSelector<
+        UncollectedStakingRewardsBloc,
+        FetchState<UncollectedReward>,
+        (BigInt, BigInt, bool)
+      >(
+        bloc: stakeBloc,
+        selector: (FetchState<UncollectedReward> state) => _rewardAmountsFor(
+          state,
+          stakeBloc.loadedAddress,
+          widget.selectedAddress,
+          canCollectStakeRewards,
+        ),
+        builder: (_, (BigInt, BigInt, bool) stake) =>
+            buildBody(pillar, sentinel, stake),
+      );
+    }
+
+    Widget wrapSentinel((BigInt, BigInt, bool) pillar) {
+      if (sentinelBloc == null) {
+        return wrapStake(pillar, (BigInt.zero, BigInt.zero, false));
+      }
+      return BlocSelector<
+        UncollectedSentinelRewardsBloc,
+        FetchState<UncollectedReward>,
+        (BigInt, BigInt, bool)
+      >(
+        bloc: sentinelBloc,
+        selector: (FetchState<UncollectedReward> state) => _rewardAmountsFor(
+          state,
+          sentinelBloc.loadedAddress,
+          widget.selectedAddress,
+          canCollectSentinelRewards,
+        ),
+        builder: (_, (BigInt, BigInt, bool) sentinel) =>
+            wrapStake(pillar, sentinel),
+      );
+    }
+
+    if (pillarBloc == null) {
+      return wrapSentinel((BigInt.zero, BigInt.zero, false));
+    }
+    return BlocSelector<
+      UncollectedPillarRewardsBloc,
+      FetchState<UncollectedReward>,
+      (BigInt, BigInt, bool)
+    >(
+      bloc: pillarBloc,
+      selector: (FetchState<UncollectedReward> state) => _rewardAmountsFor(
+        state,
+        pillarBloc.loadedAddress,
+        widget.selectedAddress,
+        canCollectPillarRewards,
+      ),
+      builder: (_, (BigInt, BigInt, bool) pillar) => wrapSentinel(pillar),
+    );
+  }
 }
 
 class _MobilePendingCard extends StatefulWidget {

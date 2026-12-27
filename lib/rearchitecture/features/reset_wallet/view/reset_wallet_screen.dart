@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:path/path.dart' as p;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/reset_wallet/reset_wallet.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/splash/splash.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -384,20 +385,29 @@ class _ViewState extends State<_View> {
             final bool canReset = !isResetting && _isVerificationReady;
             final bool singleWalletRemoval = _hasOtherWallets == true;
             final String? walletDisplayName = _resolvedWalletDisplayName;
+            final bool isCompact = MediaQuery.sizeOf(context).width < 560;
             final String warningMessage = singleWalletRemoval
-                ? context.l10n.deletesEncryptedWalletFileFromComputer
+                ? (platformCapabilities.isMobile
+                      ? context.l10n.deletesEncryptedWalletFileFromDevice
+                      : context.l10n.deletesEncryptedWalletFileFromComputer)
                 : context.l10n.allWalletDataErasedPermanently;
 
-            return Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 540),
-                  child: SyriusCard(
-                    bordered: true,
-                    borderRadius: 12,
-                    padding: const EdgeInsets.fromLTRB(28, 24, 28, 26),
-                    child: Column(
+            return SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(isCompact ? 16 : 24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 540),
+                    child: SyriusCard(
+                      bordered: true,
+                      borderRadius: 12,
+                      padding: EdgeInsets.fromLTRB(
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 24,
+                        isCompact ? 18 : 28,
+                        isCompact ? 20 : 26,
+                      ),
+                      child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -516,39 +526,70 @@ class _ViewState extends State<_View> {
                         ] else if (_seedWords != null &&
                             _checkIndexes.isNotEmpty) ...<Widget>[
                           const SizedBox(height: 18),
-                          _buildSeedCheckSection(context, tokens),
+                          _buildSeedCheckSection(
+                            context,
+                            tokens,
+                            isCompact: isCompact,
+                          ),
                         ] else if (_shouldRequireSeedCheck &&
                             _seedLoadFailed) ...<Widget>[
                           const SizedBox(height: 18),
                           _buildFallbackVerificationSection(context, tokens),
                         ],
                         const SizedBox(height: 22),
-                        Row(
-                          children: <Widget>[
-                            SyriusPillButton(
-                              label: context.l10n.cancel,
-                              onPressed: isResetting
-                                  ? null
-                                  : () => Navigator.of(context).pop(),
-                            ),
-                            const Spacer(),
-                            SyriusPillButton(
-                              key: const Key('reset_wallet_confirm_button'),
-                              label: singleWalletRemoval
-                                  ? context.l10n.removeWallet
-                                  : context.l10n.reset,
-                              destructive: true,
-                              isLoading: isResetting,
-                              onPressed: canReset
-                                  ? () => unawaited(_onResetPressed(context))
-                                  : null,
-                            ),
-                          ],
-                        ),
+                        if (isCompact)
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            spacing: 10,
+                            runSpacing: 10,
+                            children: <Widget>[
+                              SyriusPillButton(
+                                label: context.l10n.cancel,
+                                onPressed: isResetting
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
+                              ),
+                              SyriusPillButton(
+                                key: const Key('reset_wallet_confirm_button'),
+                                label: singleWalletRemoval
+                                    ? context.l10n.removeWallet
+                                    : context.l10n.reset,
+                                destructive: true,
+                                isLoading: isResetting,
+                                onPressed: canReset
+                                    ? () => unawaited(_onResetPressed(context))
+                                    : null,
+                              ),
+                            ],
+                          )
+                        else
+                          Row(
+                            children: <Widget>[
+                              SyriusPillButton(
+                                label: context.l10n.cancel,
+                                onPressed: isResetting
+                                    ? null
+                                    : () => Navigator.of(context).pop(),
+                              ),
+                              const Spacer(),
+                              SyriusPillButton(
+                                key: const Key('reset_wallet_confirm_button'),
+                                label: singleWalletRemoval
+                                    ? context.l10n.removeWallet
+                                    : context.l10n.reset,
+                                destructive: true,
+                                isLoading: isResetting,
+                                onPressed: canReset
+                                    ? () => unawaited(_onResetPressed(context))
+                                    : null,
+                              ),
+                            ],
+                          ),
                       ],
                     ),
                   ),
                 ),
+              ),
               ),
             );
           },
@@ -595,8 +636,9 @@ class _ViewState extends State<_View> {
 
   Widget _buildSeedCheckSection(
     BuildContext context,
-    SyriusThemeTokens tokens,
-  ) {
+    SyriusThemeTokens tokens, {
+    required bool isCompact,
+  }) {
     final List<String> words = _seedWords!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -606,21 +648,37 @@ class _ViewState extends State<_View> {
           style: TextStyle(fontSize: 13, color: tokens.textSecondary),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: <Widget>[
-            for (int i = 0; i < _checkIndexes.length; i++) ...<Widget>[
-              if (i > 0) const SizedBox(width: 10),
-              Expanded(
-                child: _buildSeedWordInput(
+        if (isCompact)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (int i = 0; i < _checkIndexes.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(height: 10),
+                _buildSeedWordInput(
                   context,
                   tokens: tokens,
                   wordIndex: _checkIndexes[i],
                   expectedWord: words[_checkIndexes[i]],
                 ),
-              ),
+              ],
             ],
-          ],
-        ),
+          )
+        else
+          Row(
+            children: <Widget>[
+              for (int i = 0; i < _checkIndexes.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(width: 10),
+                Expanded(
+                  child: _buildSeedWordInput(
+                    context,
+                    tokens: tokens,
+                    wordIndex: _checkIndexes[i],
+                    expectedWord: words[_checkIndexes[i]],
+                  ),
+                ),
+              ],
+            ],
+          ),
       ],
     );
   }

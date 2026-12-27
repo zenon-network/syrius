@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -92,7 +93,21 @@ class _MobileWalletConnectView extends StatefulWidget {
 }
 
 class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
+  static final DateFormat _expiryDateFormat = DateFormat('d MMM yyyy');
   final TextEditingController _uriController = TextEditingController();
+
+  String? _sessionAddressLabel(SessionData session) {
+    for (final Namespace ns in session.namespaces.values) {
+      for (final String account in ns.accounts) {
+        final List<String> parts = account.split(':');
+        final String candidate = parts.isNotEmpty ? parts.last : '';
+        if (candidate.startsWith('z1')) {
+          return ZenonAddressUtils.getLabel(candidate);
+        }
+      }
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -175,42 +190,84 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
       ),
       body: SafeArea(
         child: MobileNotificationOverlay(
-          child: BlocConsumer<WalletConnectPairBloc, WalletConnectPairState>(
-          listener: (BuildContext context, WalletConnectPairState state) {
-            if (state.status == WalletConnectPairStatus.success) {
-              _uriController.clear();
-            } else if (state.status == WalletConnectPairStatus.failure &&
-                state.error != null) {
-              unawaited(
-                NotificationUtils.sendNotificationError(
-                  state.error!,
-                  context.l10n.pairingFailed,
-                ),
-              );
-            }
-          },
-          builder: (BuildContext context, WalletConnectPairState pairState) {
-            final bool isPairing =
-                pairState.status == WalletConnectPairStatus.loading;
-            return ListView(
-              padding: EdgeInsets.fromLTRB(
-                12,
-                8,
-                12,
-                24 + MediaQuery.viewInsetsOf(context).bottom,
+          child: MultiBlocListener(
+            listeners: <SingleChildWidget>[
+              BlocListener<
+                WalletConnectSessionsBloc,
+                WalletConnectSessionsState
+              >(
+                listenWhen:
+                    (
+                      WalletConnectSessionsState prev,
+                      WalletConnectSessionsState curr,
+                    ) =>
+                        prev.errorCount != curr.errorCount &&
+                        curr.error != null,
+                listener:
+                    (BuildContext context, WalletConnectSessionsState state) {
+                      unawaited(
+                        NotificationUtils.sendNotificationError(
+                          state.error!,
+                          context.l10n.disconnect,
+                        ),
+                      );
+                    },
               ),
-              children: <Widget>[
-                WalletConnectFallbackBanner(service: widget.service),
-                _buildPairCard(context, tokens, isPairing: isPairing),
-                const SizedBox(height: 12),
-                _buildSessionsCard(context, tokens),
-                const SizedBox(height: 12),
-                _buildPairingsCard(context, tokens),
-              ],
-            );
-          },
+              BlocListener<
+                WalletConnectPairingsBloc,
+                WalletConnectPairingsState
+              >(
+                listenWhen:
+                    (
+                      WalletConnectPairingsState prev,
+                      WalletConnectPairingsState curr,
+                    ) =>
+                        prev.errorCount != curr.errorCount &&
+                        curr.error != null,
+                listener:
+                    (BuildContext context, WalletConnectPairingsState state) {
+                      unawaited(
+                        NotificationUtils.sendNotificationError(
+                          state.error!,
+                          context.l10n.walletConnectPairingList,
+                        ),
+                      );
+                    },
+              ),
+            ],
+            child: BlocConsumer<WalletConnectPairBloc, WalletConnectPairState>(
+              listener: (BuildContext context, WalletConnectPairState state) {
+                if (state.status == WalletConnectPairStatus.success) {
+                  _uriController.clear();
+                } else if (state.status == WalletConnectPairStatus.failure &&
+                    state.error != null) {
+                  unawaited(
+                    NotificationUtils.sendNotificationError(
+                      state.error!,
+                      context.l10n.pairingFailed,
+                    ),
+                  );
+                }
+              },
+              builder:
+                  (BuildContext context, WalletConnectPairState pairState) {
+                final bool isPairing =
+                    pairState.status == WalletConnectPairStatus.loading;
+                return ListView(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+                  children: <Widget>[
+                    WalletConnectFallbackBanner(service: widget.service),
+                    _buildPairCard(context, tokens, isPairing: isPairing),
+                    const SizedBox(height: 12),
+                    _buildSessionsCard(context, tokens),
+                    const SizedBox(height: 12),
+                    _buildPairingsCard(context, tokens),
+                  ],
+                );
+              },
+            ),
+          ),
         ),
-      ),
       ),
     );
   }
@@ -372,9 +429,23 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
     SessionData session, {
     required bool disconnecting,
   }) {
-    final String name = session.peer.metadata.name.isNotEmpty
-        ? session.peer.metadata.name
-        : session.topic;
+    final String name = walletConnectDisplayValue(
+      session.peer.metadata.name,
+      session.topic,
+    );
+    final String url = walletConnectDisplayValue(session.peer.metadata.url, '');
+    final String? addressLabel = _sessionAddressLabel(session);
+    final String? expiryText = session.expiry > 0
+        ? '${context.l10n.expires} '
+              '${_expiryDateFormat.format(
+                DateTime.fromMillisecondsSinceEpoch(session.expiry * 1000),
+              )}'
+        : null;
+    final List<String> metaParts = <String>[
+      if (addressLabel != null && addressLabel.isNotEmpty) addressLabel,
+      ?expiryText,
+    ];
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
@@ -385,6 +456,7 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
               children: <Widget>[
                 Text(
                   name,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.5,
@@ -392,11 +464,25 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
                     color: tokens.textPrimary,
                   ),
                 ),
-                if (session.peer.metadata.url.isNotEmpty)
+                if (url.isNotEmpty)
                   Text(
-                    session.peer.metadata.url,
+                    url,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+                  ),
+                if (metaParts.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      metaParts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 11,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -483,9 +569,10 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
     PairingInfo pairing, {
     required bool deactivating,
   }) {
-    final String name = pairing.peerMetadata?.name.isNotEmpty == true
-        ? pairing.peerMetadata!.name
-        : pairing.topic;
+    final String name = walletConnectDisplayValue(
+      pairing.peerMetadata?.name,
+      pairing.topic,
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(

@@ -102,6 +102,7 @@ class _MobileAppShellState extends State<MobileAppShell>
     with WidgetsBindingObserver {
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
   late int _currentIndex = widget.initialTabIndex.clamp(0, 3);
+  late final Set<int> _mountedTabs = <int>{_currentIndex};
   late WalletNetwork _activeNetwork = widget.network;
   MobileEarnSection _earnSection = MobileEarnSection.staking;
   WalletBackupStatusCubit? _ownedBackupStatusCubit;
@@ -381,11 +382,18 @@ class _MobileAppShellState extends State<MobileAppShell>
     }
   }
 
-  void _openEarnPlasma() {
+  void _selectTab(int index, {MobileEarnSection? earnSection}) {
     setState(() {
-      _earnSection = MobileEarnSection.plasma;
-      _currentIndex = 2;
+      _mountedTabs.add(index);
+      _currentIndex = index;
+      if (earnSection != null) {
+        _earnSection = earnSection;
+      }
     });
+  }
+
+  void _openEarnPlasma() {
+    _selectTab(2, earnSection: MobileEarnSection.plasma);
   }
 
   Future<void> _handleSwitchWallet(WalletFileEntry entry) async {
@@ -442,46 +450,63 @@ class _MobileAppShellState extends State<MobileAppShell>
               Expanded(
                 child: MobileNotificationOverlay(
                   onSeeMorePressed: () => unawaited(_openNotificationsSheet()),
-                  child: switch (_currentIndex) {
-                    0 => MobileWalletTab(
-                      network: _activeNetwork,
-                      onSendPressed: _openSend,
-                      onReceivePressed: _openReceive,
-                      onScanQrPressed: () => unawaited(_openQrScanner()),
-                      onPlasmaPressed: _openEarnPlasma,
-                      onRefreshRequested: _handleRefreshRequested,
-                      onBackUpPressed: () => unawaited(_openGuidedBackup()),
-                      backupStatusCubit: _backupStatusCubit,
-                      backupSecurityHooks: _resolveBackupSecurityHooks(),
-                      confirmSeedBuilder: widget.confirmSeedBuilder,
-                      onSwitchWalletRequested: _handleSwitchWallet,
-                      onAddWalletPressed: _handleAddWallet,
-                      listWalletFiles: widget.listWalletFiles,
-                    ),
-                    1 => MobileActivityTab(
-                      network: _activeNetwork,
-                      onRefreshRequested: _handleRefreshRequested,
-                    ),
-                    2 => MobileEarnTab(
-                      network: _activeNetwork,
-                      initialSection: _earnSection,
-                    ),
-                    _ => MobileSettingsTab(
-                      network: _activeNetwork,
-                      onChangeAutoLockTime: widget.onChangeAutoLockTime,
-                      mobileAuthService: widget.mobileAuthService,
-                      mobilePrivacyScreenService: _privacyScreenService,
-                      backupStatusCubit: _backupStatusCubit,
-                      backupSecurityHooks: _resolveBackupSecurityHooks(),
-                      confirmSeedBuilder: widget.confirmSeedBuilder,
-                      onOpenGuidedBackup: () => unawaited(_openGuidedBackup()),
-                      onOpenNodeManagement: () =>
-                          unawaited(_openNodeManagement()),
-                      onSwitchWalletRequested: _handleSwitchWallet,
-                      onAddWalletPressed: _handleAddWallet,
-                      listWalletFiles: widget.listWalletFiles,
-                    ),
-                  },
+                  child: IndexedStack(
+                    index: _currentIndex,
+                    children: <Widget>[
+                      if (_mountedTabs.contains(0))
+                        MobileWalletTab(
+                          network: _activeNetwork,
+                          onSendPressed: _openSend,
+                          onReceivePressed: _openReceive,
+                          onScanQrPressed: () => unawaited(_openQrScanner()),
+                          onPlasmaPressed: _openEarnPlasma,
+                          onRefreshRequested: _handleRefreshRequested,
+                          onBackUpPressed: () =>
+                              unawaited(_openGuidedBackup()),
+                          backupStatusCubit: _backupStatusCubit,
+                          backupSecurityHooks: _resolveBackupSecurityHooks(),
+                          confirmSeedBuilder: widget.confirmSeedBuilder,
+                          onSwitchWalletRequested: _handleSwitchWallet,
+                          onAddWalletPressed: _handleAddWallet,
+                          listWalletFiles: widget.listWalletFiles,
+                        )
+                      else
+                        const SizedBox.shrink(),
+                      if (_mountedTabs.contains(1))
+                        MobileActivityTab(
+                          network: _activeNetwork,
+                          onRefreshRequested: _handleRefreshRequested,
+                        )
+                      else
+                        const SizedBox.shrink(),
+                      if (_mountedTabs.contains(2))
+                        MobileEarnTab(
+                          network: _activeNetwork,
+                          initialSection: _earnSection,
+                        )
+                      else
+                        const SizedBox.shrink(),
+                      if (_mountedTabs.contains(3))
+                        MobileSettingsTab(
+                          network: _activeNetwork,
+                          onChangeAutoLockTime: widget.onChangeAutoLockTime,
+                          mobileAuthService: widget.mobileAuthService,
+                          mobilePrivacyScreenService: _privacyScreenService,
+                          backupStatusCubit: _backupStatusCubit,
+                          backupSecurityHooks: _resolveBackupSecurityHooks(),
+                          confirmSeedBuilder: widget.confirmSeedBuilder,
+                          onOpenGuidedBackup: () =>
+                              unawaited(_openGuidedBackup()),
+                          onOpenNodeManagement: () =>
+                              unawaited(_openNodeManagement()),
+                          onSwitchWalletRequested: _handleSwitchWallet,
+                          onAddWalletPressed: _handleAddWallet,
+                          listWalletFiles: widget.listWalletFiles,
+                        )
+                      else
+                        const SizedBox.shrink(),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -759,7 +784,7 @@ class _MobileAppShellState extends State<MobileAppShell>
                         : items[i].icon,
                     label: items[i].label,
                     selected: _currentIndex == i,
-                    onTap: () => setState(() => _currentIndex = i),
+                    onTap: () => _selectTab(i),
                   ),
                 ),
             ],

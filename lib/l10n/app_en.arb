@@ -670,6 +670,7 @@
   "deleteSwapCannotBeUndone": "Are you sure you want to delete this swap? This action cannot be undone.",
   "deleteWalletCacheAndCloseApp": "This option will delete the wallet cache and close the application",
   "deletesEncryptedWalletFileFromComputer": "This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.",
+  "deletesEncryptedWalletFileFromDevice": "This deletes the encrypted wallet file from this device. You will need the seed phrase or a Seed Vault to recover it.",
   "deposit": "Deposit",
   "depositAddressNotInWalletAddresses": "The deposit address is not in your wallet addresses. If you created this deposit from another address in this wallet, generate additional addresses in Settings and try again.",
   "depositAlreadyUsedInSwap": "This deposit is already used in another swap.",
@@ -2046,6 +2047,7 @@
   "syriusWalletType": "Syrius wallet type",
   "system": "System",
   "tapToSelectFile": "Tap to select a file",
+  "tapToSkip": "Tap to skip",
   "textScaleChangeFailed": "Text scale change failed",
   "textSize": "Text size",
   "thankYouForSupportingAccelerator": "Thank you for supporting the Accelerator",
@@ -2069,6 +2071,7 @@
   },
   "thisAddress": "This address",
   "thisComputer": "This computer",
+  "thisDevice": "This device",
   "thisIsYourWordsSeed": "This is your {wordCount} words seed",
   "@thisIsYourWordsSeed": {
     "description": "Displays the word count of the newly generated wallet seed.",
@@ -2192,6 +2195,7 @@
   "twoBlocksOnePerCoin": "Two blocks, one per coin",
   "type": "Type",
   "typeSeedOrDropWalletFile": "Type your seed, or drop a wallet file",
+  "typeSeedOrSelectWalletFile": "Type your seed, or select a wallet file",
   "typeSporkNameToConfirm": "Type \"{name}\" to confirm activating this spork from the selected address.",
   "@typeSporkNameToConfirm": {
     "placeholders": {
@@ -2347,6 +2351,14 @@
   "wallet": "Wallet",
   "walletAlreadyOnThisComputer": "This wallet is already on this computer ({walletName}).",
   "@walletAlreadyOnThisComputer": {
+    "placeholders": {
+      "walletName": {
+        "type": "String"
+      }
+    }
+  },
+  "walletAlreadyOnThisDevice": "This wallet is already on this device ({walletName}).",
+  "@walletAlreadyOnThisDevice": {
     "placeholders": {
       "walletName": {
         "type": "String"

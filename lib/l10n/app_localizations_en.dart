@@ -941,6 +941,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.';
 
   @override
+  String get deletesEncryptedWalletFileFromDevice =>
+      'This deletes the encrypted wallet file from this device. You will need the seed phrase or a Seed Vault to recover it.';
+
+  @override
   String get deposit => 'Deposit';
 
   @override
@@ -3401,6 +3405,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tapToSelectFile => 'Tap to select a file';
 
   @override
+  String get tapToSkip => 'Tap to skip';
+
+  @override
   String get textScaleChangeFailed => 'Text scale change failed';
 
   @override
@@ -3431,6 +3438,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get thisComputer => 'This computer';
+
+  @override
+  String get thisDevice => 'This device';
 
   @override
   String thisIsYourWordsSeed(int wordCount) {
@@ -3609,6 +3619,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get typeSeedOrDropWalletFile =>
       'Type your seed, or drop a wallet file';
+
+  @override
+  String get typeSeedOrSelectWalletFile =>
+      'Type your seed, or select a wallet file';
 
   @override
   String typeSporkNameToConfirm(String name) {
@@ -3856,6 +3870,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String walletAlreadyOnThisComputer(String walletName) {
     return 'This wallet is already on this computer ($walletName).';
+  }
+
+  @override
+  String walletAlreadyOnThisDevice(String walletName) {
+    return 'This wallet is already on this device ($walletName).';
   }
 
   @override

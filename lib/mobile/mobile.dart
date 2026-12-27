@@ -1,6 +1,7 @@
 export 'mobile_app_shell.dart';
 export 'mobile_qr_parser.dart';
 export 'views/mobile_activity_tab.dart';
+export 'views/mobile_contacts_sheet.dart';
 export 'views/mobile_earn_tab.dart';
 export 'views/mobile_node_management_screen.dart';
 export 'views/mobile_notification_overlay.dart';

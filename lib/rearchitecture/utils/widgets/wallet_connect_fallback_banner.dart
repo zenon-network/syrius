@@ -274,11 +274,15 @@ class _WalletConnectFallbackBannerState
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Icon(
-                Icons.warning_amber_rounded,
-                color: warningColor,
-                size: 20,
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.warning_amber_rounded,
+                  color: warningColor,
+                  size: 20,
+                ),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -290,17 +294,21 @@ class _WalletConnectFallbackBannerState
                   ),
                 ),
               ),
-              TextButton(
-                key: const Key('wc_retry_os_keychain_button'),
-                onPressed: _retrying
-                    ? null
-                    : () => _onRetryPressed(service, mode: mode),
-                child: _buildRetryButtonContent(context, warningColor, mode),
-              ),
             ],
           ),
           const SizedBox(height: 4),
           Text(details),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const Key('wc_retry_os_keychain_button'),
+              onPressed: _retrying
+                  ? null
+                  : () => _onRetryPressed(service, mode: mode),
+              child: _buildRetryButtonContent(context, warningColor, mode),
+            ),
+          ),
           if (_statusMessage != null) ...<Widget>[
             const SizedBox(height: 4),
             Text(

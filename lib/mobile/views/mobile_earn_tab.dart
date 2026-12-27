@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -26,6 +29,34 @@ enum MobileEarnSection {
   plasma,
 }
 
+enum _MobilePillarSortField { weight, apr, uptime, name }
+
+final class _PreparedMobilePillar {
+  const _PreparedMobilePillar({
+    required this.pillar,
+    required this.rank,
+    required this.weightLabel,
+    required this.uptimePercent,
+    required this.uptimeRatio,
+    required this.apr,
+    required this.aprLabel,
+    required this.sharesLabel,
+    required this.lowerName,
+    required this.lowerProducer,
+  });
+
+  final PillarInfo pillar;
+  final int rank;
+  final String weightLabel;
+  final int uptimePercent;
+  final double uptimeRatio;
+  final double? apr;
+  final String aprLabel;
+  final String sharesLabel;
+  final String lowerName;
+  final String lowerProducer;
+}
+
 /// Mobile adaptation of the Syrius Staking, Pillars Delegation, and Plasma
 /// workspaces using the exact Syrius redesign components.
 class MobileEarnTab extends StatefulWidget {
@@ -35,9 +66,11 @@ class MobileEarnTab extends StatefulWidget {
     this.initialSection = MobileEarnSection.staking,
     this.stakesBloc,
     this.uncollectedStakingRewardsBloc,
+    this.stakingRewardsHistoryBloc,
     this.cancelStakeBloc,
     this.pillarsBloc,
     this.uncollectedPillarRewardsBloc,
+    this.pillarRewardsHistoryBloc,
     this.delegationBloc,
     this.undelegateBloc,
     this.fusedPlasmaBloc,
@@ -59,6 +92,9 @@ class MobileEarnTab extends StatefulWidget {
   /// Optional test override for [UncollectedStakingRewardsBloc].
   final UncollectedStakingRewardsBloc? uncollectedStakingRewardsBloc;
 
+  /// Optional test override for [StakingRewardsHistoryBloc].
+  final StakingRewardsHistoryBloc? stakingRewardsHistoryBloc;
+
   /// Optional test override for [CancelStakeBloc].
   final CancelStakeBloc? cancelStakeBloc;
 
@@ -67,6 +103,9 @@ class MobileEarnTab extends StatefulWidget {
 
   /// Optional test override for [UncollectedPillarRewardsBloc].
   final UncollectedPillarRewardsBloc? uncollectedPillarRewardsBloc;
+
+  /// Optional test override for [PillarRewardsHistoryBloc].
+  final PillarRewardsHistoryBloc? pillarRewardsHistoryBloc;
 
   /// Optional test override for [DelegationBloc].
   final DelegationBloc? delegationBloc;
@@ -117,9 +156,11 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
     widget.uncollectedStakingRewardsBloc?.add(
       FetchRequestData(address: address),
     );
+    widget.stakingRewardsHistoryBloc?.add(FetchRequestData(address: address));
     widget.uncollectedPillarRewardsBloc?.add(
       FetchRequestData(address: address),
     );
+    widget.pillarRewardsHistoryBloc?.add(FetchRequestData(address: address));
     widget.fusedPlasmaBloc?.add(InfiniteListRefreshRequested(address: address));
   }
 
@@ -230,12 +271,15 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
       ],
       child: _MobileEarnBody(
         key: ValueKey<String>('mobile_earn_body_$addressString'),
+        network: widget.network,
         address: address,
         section: _section,
         onSectionChanged: (MobileEarnSection next) {
           setState(() => _section = next);
         },
         nowProvider: widget.nowProvider ?? DateTime.now,
+        stakingRewardsHistoryBloc: widget.stakingRewardsHistoryBloc,
+        pillarRewardsHistoryBloc: widget.pillarRewardsHistoryBloc,
       ),
     );
   }
@@ -300,17 +344,23 @@ enum _EarnSendAction { stake, collectStakingRewards, collectPillarRewards }
 
 class _MobileEarnBody extends StatefulWidget {
   const _MobileEarnBody({
+    required this.network,
     required this.address,
     required this.section,
     required this.onSectionChanged,
     required this.nowProvider,
+    this.stakingRewardsHistoryBloc,
+    this.pillarRewardsHistoryBloc,
     super.key,
   });
 
+  final WalletNetwork network;
   final Address address;
   final MobileEarnSection section;
   final ValueChanged<MobileEarnSection> onSectionChanged;
   final DateTime Function() nowProvider;
+  final StakingRewardsHistoryBloc? stakingRewardsHistoryBloc;
+  final PillarRewardsHistoryBloc? pillarRewardsHistoryBloc;
 
   @override
   State<_MobileEarnBody> createState() => _MobileEarnBodyState();
@@ -320,6 +370,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     with WidgetsBindingObserver {
   static final NumberFormat _stakeAmountFormat = NumberFormat('#,##0.####');
   static final NumberFormat _pillarAmountFormat = NumberFormat('#,##0.###');
+  static final NumberFormat _compactWeightFormat = NumberFormat.compact();
   static final NumberFormat _intFormat = NumberFormat.decimalPattern();
   static const double _loadMoreScrollThresholdPx = 160;
   static const Duration _maxExpirationTimerStep = Duration(hours: 24);
@@ -327,15 +378,23 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   final TextEditingController _stakeAmountController = TextEditingController();
   final TextEditingController _pillarSearchController = TextEditingController();
   final TextEditingController _fuseAmountController = TextEditingController();
+  final TextEditingController _beneficiaryController = TextEditingController();
 
   bool _showCreateStakeDrawer = false;
   int _selectedStakeMonths = 6;
   bool _showFuseDrawer = false;
+  bool _useCustomBeneficiary = false;
+  late String _selectedBeneficiary = widget.address.toString();
+  _MobilePillarSortField _pillarSortField = _MobilePillarSortField.weight;
 
   _EarnSendAction? _activeSendAction;
   Hash? _cancellingStakeId;
   String? _delegatingPillarName;
   Hash? _cancellingPlasmaId;
+  final Set<Hash> _selectedFusionIds = <Hash>{};
+  bool _batchCancellingPlasma = false;
+  StreamSubscription<CancelPlasmaState>? _batchCancelSub;
+  Completer<CancelPlasmaState?>? _batchCancelCompleter;
 
   List<StakeEntry>? _lastRequestedStakesData;
   List<PillarInfo>? _lastRequestedPillarsData;
@@ -348,6 +407,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _beneficiaryController.text = _selectedBeneficiary;
   }
 
   @override
@@ -364,9 +424,18 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _stakeExpirationTimer?.cancel();
+    unawaited(_batchCancelSub?.cancel());
+    _batchCancelSub = null;
+    final Completer<CancelPlasmaState?>? pendingCompleter =
+        _batchCancelCompleter;
+    _batchCancelCompleter = null;
+    if (pendingCompleter != null && !pendingCompleter.isCompleted) {
+      pendingCompleter.complete(null);
+    }
     _stakeAmountController.dispose();
     _pillarSearchController.dispose();
     _fuseAmountController.dispose();
+    _beneficiaryController.dispose();
     super.dispose();
   }
 
@@ -378,6 +447,14 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     return _stakeAmountFormat.format(val);
   }
 
+  T? _tryReadOptional<T extends Object>(BuildContext context) {
+    try {
+      return Provider.of<T>(context, listen: false);
+    } on Object {
+      return null;
+    }
+  }
+
   ValueListenable<bool>? _tryLoadingMoreListenable<T>(
     InfiniteListBloc<T> bloc,
   ) {
@@ -386,6 +463,22 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     } on Object {
       return null;
     }
+  }
+
+  void _refreshBalances(BuildContext context) {
+    final List<String> allAddresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toList(growable: false);
+    if (allAddresses.isEmpty) {
+      return;
+    }
+    final MultipleBalanceBloc? balanceBloc =
+        _tryReadOptional<MultipleBalanceBloc>(context) ??
+        (sl.isRegistered<MultipleBalanceBloc>()
+            ? sl<MultipleBalanceBloc>()
+            : null);
+    balanceBloc?.add(MultipleBalanceFetch(addresses: allAddresses));
   }
 
   void _refreshDelegationStats(BuildContext context) {
@@ -587,6 +680,165 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     );
   }
 
+  Future<void> _confirmAndCancelStake(
+    BuildContext context,
+    StakeEntry entry,
+  ) async {
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.cancelAndWithdraw,
+      description: context.l10n.cancelUnlockedStakeAndWithdrawZnn,
+      confirmLabel: context.l10n.cancelAndWithdraw,
+    );
+    if (!context.mounted || !(confirmed ?? false)) {
+      return;
+    }
+    setState(() => _cancellingStakeId = entry.id);
+    context.read<CancelStakeBloc>().add(
+      CancelStakeRequested(stakeHash: entry.id),
+    );
+  }
+
+  Future<void> _confirmAndUndelegate(
+    BuildContext context,
+    String pillarName,
+  ) async {
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.undelegate,
+      description: context.l10n.stopDelegatingToPillar(pillarName),
+      confirmLabel: context.l10n.undelegate,
+      destructive: true,
+    );
+    if (!context.mounted || !(confirmed ?? false)) {
+      return;
+    }
+    context.read<UndelegateBloc>().add(
+      UndelegateRequested(address: widget.address),
+    );
+  }
+
+  Future<void> _confirmAndCancelPlasma(
+    BuildContext context,
+    Hash plasmaHash,
+  ) async {
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.cancel,
+      description: context.l10n.cancelPlasmaConfirmation,
+      confirmLabel: context.l10n.cancel,
+      destructive: true,
+    );
+    if (!context.mounted || !(confirmed ?? false)) {
+      return;
+    }
+    setState(() => _cancellingPlasmaId = plasmaHash);
+    context.read<CancelPlasmaBloc>().add(
+      CancelPlasmaRequested(plasmaHash: plasmaHash),
+    );
+  }
+
+  Future<void> _batchCancelSelectedPlasma(
+    BuildContext context,
+    List<FusionEntryWrapper> revocableEntries,
+  ) async {
+    if (_batchCancellingPlasma) {
+      return;
+    }
+    final List<Hash> targets = revocableEntries
+        .where(
+          (FusionEntryWrapper w) =>
+              w.isRevocable && _selectedFusionIds.contains(w.fusionEntry.id),
+        )
+        .map((FusionEntryWrapper w) => w.fusionEntry.id)
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      return;
+    }
+    final bool? confirmed = await showSyriusConfirmDialog(
+      context: context,
+      title: context.l10n.cancelFusesCount(targets.length),
+      description: context.l10n.cancelPlasmaConfirmation,
+      confirmLabel: context.l10n.cancelFusesCount(targets.length),
+      destructive: true,
+    );
+    if (!context.mounted || !(confirmed ?? false)) {
+      return;
+    }
+
+    final CancelPlasmaBloc cancelBloc = context.read<CancelPlasmaBloc>();
+    setState(() => _batchCancellingPlasma = true);
+    int succeeded = 0;
+    int failed = 0;
+
+    try {
+      for (final Hash target in targets) {
+        if (!mounted || !context.mounted) {
+          break;
+        }
+        final Completer<CancelPlasmaState?> completer =
+            Completer<CancelPlasmaState?>();
+        _batchCancelCompleter = completer;
+        await _batchCancelSub?.cancel();
+        _batchCancelSub = cancelBloc.stream.listen((CancelPlasmaState s) {
+          if (s is CancelPlasmaDone || s is CancelPlasmaFailure) {
+            if (!completer.isCompleted) {
+              completer.complete(s);
+            }
+          }
+        });
+        setState(() => _cancellingPlasmaId = target);
+        cancelBloc.add(CancelPlasmaRequested(plasmaHash: target));
+        final CancelPlasmaState? outcome = await completer.future;
+        await _batchCancelSub?.cancel();
+        _batchCancelSub = null;
+        _batchCancelCompleter = null;
+        if (outcome is CancelPlasmaDone) {
+          succeeded += 1;
+          _selectedFusionIds.remove(target);
+        } else if (outcome is CancelPlasmaFailure) {
+          failed += 1;
+        } else {
+          break;
+        }
+      }
+      if (mounted && context.mounted) {
+        if (succeeded > 0) {
+          context.read<FusedPlasmaBloc>().add(
+            InfiniteListRefreshRequested(address: widget.address),
+          );
+          _refreshPlasmaStats(context);
+          _refreshBalances(context);
+        }
+        if (failed > 0) {
+          final String msg = succeeded > 0
+              ? context.l10n.cancelledOfTotalFusesFailed(
+                  succeeded,
+                  targets.length,
+                  failed,
+                )
+              : context.l10n.failedToCancelFusesCount(failed);
+          _showEarnErrorSnackBar(context, msg);
+        } else if (succeeded > 0) {
+          _showEarnErrorSnackBar(
+            context,
+            context.l10n.cancelledFusesCount(succeeded),
+          );
+        }
+      }
+    } finally {
+      await _batchCancelSub?.cancel();
+      _batchCancelSub = null;
+      _batchCancelCompleter = null;
+      if (mounted) {
+        setState(() {
+          _batchCancellingPlasma = false;
+          _cancellingPlasmaId = null;
+        });
+      }
+    }
+  }
+
   void _collectStakingRewards(BuildContext context) {
     if (zenon == null) {
       return;
@@ -632,6 +884,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                   _showCreateStakeDrawer = false;
                 }
               });
+              _refreshBalances(context);
               switch (completedAction) {
                 case _EarnSendAction.stake:
                 case _EarnSendAction.collectStakingRewards:
@@ -678,6 +931,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
               context.read<UncollectedStakingRewardsBloc>().add(
                 FetchRequestData(address: widget.address),
               );
+              _refreshBalances(context);
             } else if (state is CancelStakeFailure) {
               setState(() => _cancellingStakeId = null);
               _showEarnErrorSnackBar(
@@ -724,6 +978,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                 InfiniteListRefreshRequested(address: widget.address),
               );
               _refreshPlasmaStats(context);
+              _refreshBalances(context);
             } else if (state is FusePlasmaFailure) {
               _showEarnErrorSnackBar(
                 context,
@@ -734,12 +989,16 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
         ),
         BlocListener<CancelPlasmaBloc, CancelPlasmaState>(
           listener: (BuildContext context, CancelPlasmaState state) {
+            if (_batchCancellingPlasma) {
+              return;
+            }
             if (state is CancelPlasmaDone) {
               setState(() => _cancellingPlasmaId = null);
               context.read<FusedPlasmaBloc>().add(
                 InfiniteListRefreshRequested(address: widget.address),
               );
               _refreshPlasmaStats(context);
+              _refreshBalances(context);
             } else if (state is CancelPlasmaFailure) {
               setState(() => _cancellingPlasmaId = null);
               _showEarnErrorSnackBar(
@@ -750,52 +1009,162 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
           },
         ),
       ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: Center(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SyriusSegmentedControl<MobileEarnSection>(
-                  key: const Key('mobile_earn_segment_control'),
-                  selected: widget.section,
-                  onChanged: widget.onSectionChanged,
-                  options: <SyriusSegmentOption<MobileEarnSection>>[
-                    SyriusSegmentOption<MobileEarnSection>(
-                      value: MobileEarnSection.staking,
-                      label: context.l10n.staking,
+      child: Selector<AppUiPreferencesNotifier, bool>(
+        selector: (_, AppUiPreferencesNotifier prefs) => prefs.hideBalances,
+        builder: (BuildContext context, bool hideBalances, _) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SyriusSegmentedControl<MobileEarnSection>(
+                      key: const Key('mobile_earn_segment_control'),
+                      selected: widget.section,
+                      onChanged: widget.onSectionChanged,
+                      options: <SyriusSegmentOption<MobileEarnSection>>[
+                        SyriusSegmentOption<MobileEarnSection>(
+                          value: MobileEarnSection.staking,
+                          label: context.l10n.staking,
+                        ),
+                        SyriusSegmentOption<MobileEarnSection>(
+                          value: MobileEarnSection.pillars,
+                          label: context.l10n.pillars,
+                        ),
+                        SyriusSegmentOption<MobileEarnSection>(
+                          value: MobileEarnSection.plasma,
+                          label: context.l10n.plasma,
+                        ),
+                      ],
                     ),
-                    SyriusSegmentOption<MobileEarnSection>(
-                      value: MobileEarnSection.pillars,
-                      label: context.l10n.pillars,
-                    ),
-                    SyriusSegmentOption<MobileEarnSection>(
-                      value: MobileEarnSection.plasma,
-                      label: context.l10n.plasma,
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ),
-          Expanded(
-            child: switch (widget.section) {
-              MobileEarnSection.staking => _buildStakingSection(context),
-              MobileEarnSection.pillars => _buildPillarsSection(context),
-              MobileEarnSection.plasma => _buildPlasmaSection(context),
-            },
-          ),
-        ],
+              Expanded(
+                child: switch (widget.section) {
+                  MobileEarnSection.staking => _buildStakingSection(
+                    context,
+                    hideBalances: hideBalances,
+                  ),
+                  MobileEarnSection.pillars => _buildPillarsSection(
+                    context,
+                    hideBalances: hideBalances,
+                  ),
+                  MobileEarnSection.plasma => _buildPlasmaSection(
+                    context,
+                    hideBalances: hideBalances,
+                  ),
+                },
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _buildStakingSection(BuildContext context) {
+  Widget _buildStakingRewardsChartCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    final StakingRewardsHistoryBloc? historyBloc =
+        widget.stakingRewardsHistoryBloc ??
+        _tryReadOptional<StakingRewardsHistoryBloc>(context);
+    if (historyBloc == null) {
+      return const SizedBox.shrink();
+    }
+    return BlocBuilder<
+      StakingRewardsHistoryBloc,
+      FetchState<RewardHistoryList>
+    >(
+      bloc: historyBloc,
+      builder: (BuildContext context, FetchState<RewardHistoryList> state) {
+        if (state is! FetchPopulated<RewardHistoryList> ||
+            state.data.list.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: SyriusCard(
+            key: const Key('mobile_staking_rewards_chart'),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  context.l10n.rewards.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 150,
+                  child: _MobileRewardsChart(
+                    rewardsHistoryList: state.data,
+                    includeZnn: false,
+                    includeQsr: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPillarRewardsChartCard(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    final PillarRewardsHistoryBloc? historyBloc =
+        widget.pillarRewardsHistoryBloc ??
+        _tryReadOptional<PillarRewardsHistoryBloc>(context);
+    if (historyBloc == null) {
+      return const SizedBox.shrink();
+    }
+    return BlocBuilder<PillarRewardsHistoryBloc, FetchState<RewardHistoryList>>(
+      bloc: historyBloc,
+      builder: (BuildContext context, FetchState<RewardHistoryList> state) {
+        if (state is! FetchPopulated<RewardHistoryList> ||
+            state.data.list.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: SyriusCard(
+            key: const Key('mobile_pillar_rewards_chart'),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  context.l10n.rewards.toUpperCase(),
+                  style: tokens.microLabelStyle(),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 150,
+                  child: _MobileRewardsChart(
+                    rewardsHistoryList: state.data,
+                    includeZnn: true,
+                    includeQsr: false,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildStakingSection(
+    BuildContext context, {
+    required bool hideBalances,
+  }) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
 
     return _PowStatusBuilder(
       builder: (BuildContext context, {required bool isPowGenerating}) {
@@ -861,12 +1230,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                 return false;
               },
               child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  12,
-                  4,
-                  12,
-                  24 + MediaQuery.viewInsetsOf(context).bottom,
-                ),
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
                 children: <Widget>[
                   if (fetchError != null) ...<Widget>[
                     _buildEarnErrorBanner(tokens, fetchError),
@@ -889,7 +1253,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                                 value: _formatStakeRaw(
                                   totalStaked,
                                   kZnnCoin.decimals,
-                                  hidden: uiPrefs.hideBalances,
+                                  hidden: hideBalances,
                                 ),
                                 valueSuffix: kZnnCoin.symbol,
                                 suffixColor: tokens.znnGreen,
@@ -903,7 +1267,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                                 value: _formatStakeRaw(
                                   uncollectedQsr,
                                   kQsrCoin.decimals,
-                                  hidden: uiPrefs.hideBalances,
+                                  hidden: hideBalances,
                                 ),
                                 valueSuffix: kQsrCoin.symbol,
                                 suffixColor: tokens.qsrBlue,
@@ -966,12 +1330,14 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                     _buildCreateStakeCard(
                       context,
                       tokens,
+                      hideBalances: hideBalances,
                       isActionBusy: isActionBusy,
                       isSubmittingStake:
                           isSending &&
                           _activeSendAction == _EarnSendAction.stake,
                     ),
                   ],
+                  _buildStakingRewardsChartCard(context, tokens),
                   const SizedBox(height: 12),
                   SyriusCard(
                     child: Column(
@@ -1006,8 +1372,8 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                             _buildStakeRow(
                               context,
                               tokens,
-                              uiPrefs,
                               stakes[i],
+                              hideBalances: hideBalances,
                               isActionBusy: isActionBusy,
                               isCancellingThis:
                                   isCancellingStake &&
@@ -1064,6 +1430,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   Widget _buildCreateStakeCard(
     BuildContext context,
     SyriusThemeTokens tokens, {
+    required bool hideBalances,
     required bool isActionBusy,
     required bool isSubmittingStake,
   }) {
@@ -1078,6 +1445,17 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     final List<int> monthChoices = buildValidStakeDurations()
         .map((Duration d) => d.inSeconds ~/ stakeTimeUnitSec)
         .toList(growable: false);
+    final DateTime unlockDate = widget.nowProvider().add(
+      Duration(seconds: stakeDurationForMonths(_selectedStakeMonths)),
+    );
+    final String unlockDateText = DateFormat('d MMM yyyy').format(unlockDate);
+    final String availableFormatted = _formatStakeRaw(
+      availableZnn,
+      kZnnCoin.decimals,
+      hidden: hideBalances,
+    );
+    final String availableLabel =
+        '${context.l10n.available}: $availableFormatted ${kZnnCoin.symbol}';
     final String amountText = _stakeAmountController.text.trim();
     final String? amountError = amountText.isNotEmpty
         ? InputValidators.correctValue(
@@ -1103,9 +1481,30 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Text(
-            context.l10n.stakingDuration.toUpperCase(),
-            style: tokens.microLabelStyle(),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  context.l10n.stakingDuration.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.microLabelStyle(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  availableLabel,
+                  key: const Key('mobile_stake_available_znn'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -1123,6 +1522,12 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                   ),
                 )
                 .toList(growable: false),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${context.l10n.unlocks}: $unlockDateText',
+            key: const Key('mobile_stake_unlock_date'),
+            style: tokens.monoStyle(fontSize: 11.5, color: tokens.textMuted),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1171,8 +1576,8 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   Widget _buildStakeRow(
     BuildContext context,
     SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
     StakeEntry entry, {
+    required bool hideBalances,
     required bool isActionBusy,
     required bool isCancellingThis,
   }) {
@@ -1183,7 +1588,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     final String formatted = _formatStakeRaw(
       entry.amount,
       kZnnCoin.decimals,
-      hidden: uiPrefs.hideBalances,
+      hidden: hideBalances,
     );
     final String amountText = '$formatted ${kZnnCoin.symbol}';
 
@@ -1226,12 +1631,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
               isLoading: isCancellingThis,
               onPressed: isActionBusy
                   ? null
-                  : () {
-                      setState(() => _cancellingStakeId = entry.id);
-                      context.read<CancelStakeBloc>().add(
-                        CancelStakeRequested(stakeHash: entry.id),
-                      );
-                    },
+                  : () => unawaited(_confirmAndCancelStake(context, entry)),
             ),
           ],
         ],
@@ -1239,10 +1639,330 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     );
   }
 
-  Widget _buildPillarsSection(BuildContext context) {
+  List<_PreparedMobilePillar> _prepareAndSortPillars(
+    List<PillarInfo> allPillars, {
+    required bool hasCompleteNetworkTotals,
+    required String query,
+  }) {
+    BigInt totalWeight = BigInt.zero;
+    int totalProducedMomentums = 0;
+    if (hasCompleteNetworkTotals) {
+      for (final PillarInfo p in allPillars) {
+        totalWeight += p.weight;
+        totalProducedMomentums += p.producedMomentums;
+      }
+    }
+
+    final List<_PreparedMobilePillar> prepared =
+        List<_PreparedMobilePillar>.generate(allPillars.length, (int i) {
+          final PillarInfo p = allPillars[i];
+          final double uptimeRatio =
+              p.expectedMomentums > 0 && p.producedMomentums >= 0
+              ? p.producedMomentums / p.expectedMomentums
+              : 0;
+          final int uptimePercent = computeMomentumUptimePercentage(
+            p.producedMomentums,
+            p.expectedMomentums,
+          );
+          final double? apr = hasCompleteNetworkTotals
+              ? estimatePillarDelegationApr(
+                  pillar: p,
+                  totalWeight: totalWeight,
+                  totalProducedMomentums: totalProducedMomentums,
+                )
+              : null;
+          final String aprLabel = apr == null
+              ? '—'
+              : apr <= 0.05
+              ? '0%'
+              : '${apr.toStringAsFixed(1)}%';
+          final double weightVal =
+              double.tryParse(p.weight.addDecimals(kZnnCoin.decimals)) ?? 0;
+          final String producerAddress = p.producerAddress.toString();
+          return _PreparedMobilePillar(
+            pillar: p,
+            rank: p.rank + 1,
+            weightLabel:
+                '${_compactWeightFormat.format(weightVal)} ${kZnnCoin.symbol}',
+            uptimePercent: uptimePercent,
+            uptimeRatio: uptimeRatio,
+            apr: apr,
+            aprLabel: aprLabel,
+            sharesLabel:
+                '${p.giveMomentumRewardPercentage}% / '
+                '${p.giveDelegateRewardPercentage}%',
+            lowerName: p.name.toLowerCase(),
+            lowerProducer: producerAddress.toLowerCase(),
+          );
+        });
+
+    switch (_pillarSortField) {
+      case _MobilePillarSortField.weight:
+        prepared.sort(
+          (_PreparedMobilePillar a, _PreparedMobilePillar b) =>
+              b.pillar.weight.compareTo(a.pillar.weight),
+        );
+      case _MobilePillarSortField.apr:
+        prepared.sort((_PreparedMobilePillar a, _PreparedMobilePillar b) {
+          final int cmp = (b.apr ?? -1).compareTo(a.apr ?? -1);
+          return cmp != 0 ? cmp : b.pillar.weight.compareTo(a.pillar.weight);
+        });
+      case _MobilePillarSortField.uptime:
+        prepared.sort((_PreparedMobilePillar a, _PreparedMobilePillar b) {
+          final int cmp = b.uptimeRatio.compareTo(a.uptimeRatio);
+          return cmp != 0 ? cmp : b.pillar.weight.compareTo(a.pillar.weight);
+        });
+      case _MobilePillarSortField.name:
+        prepared.sort(
+          (_PreparedMobilePillar a, _PreparedMobilePillar b) =>
+              a.lowerName.compareTo(b.lowerName),
+        );
+    }
+
+    if (query.isEmpty) {
+      return prepared;
+    }
+    return prepared
+        .where(
+          (_PreparedMobilePillar e) =>
+              e.lowerName.contains(query) || e.lowerProducer.contains(query),
+        )
+        .toList(growable: false);
+  }
+
+  Future<void> _showPillarDetailsSheet(
+    BuildContext context,
+    _PreparedMobilePillar entry, {
+    required bool isDelegated,
+    required bool canDelegate,
+    required bool isActionBusy,
+  }) async {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
+    final PillarInfo pillar = entry.pillar;
+    final String? preferredExplorer =
+        _tryReadOptional<AppUiPreferencesNotifier>(context)?.selectedExplorer;
+    final String explorerBase =
+        getChainIdentifier() == kChainIdDefaultValue &&
+            preferredExplorer != null &&
+            preferredExplorer.isNotEmpty
+        ? preferredExplorer
+        : widget.network.explorerUrl;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: tokens.border),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: tokens.borderStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '#${entry.rank} ${pillar.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.textPrimary,
+                        ),
+                      ),
+                    ),
+                    if (isDelegated)
+                      SyriusStatusBadge(
+                        label: context.l10n.delegated,
+                        tone: SyriusBadgeTone.success,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const SyriusDivider(),
+                const SizedBox(height: 12),
+                SyriusKeyValueRow(
+                  label: context.l10n.rank,
+                  value: Text(
+                    '#${entry.rank}',
+                    style: tokens.monoStyle(color: tokens.textPrimary),
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.weight,
+                  value: Text(
+                    entry.weightLabel,
+                    style: tokens.monoStyle(color: tokens.textPrimary),
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.uptime,
+                  value: Text(
+                    '${entry.uptimePercent}% '
+                    '(${pillar.producedMomentums}/${pillar.expectedMomentums})',
+                    style: tokens.monoStyle(color: tokens.textPrimary),
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.aprEst,
+                  value: Text(
+                    entry.aprLabel,
+                    style: tokens.monoStyle(color: tokens.znnGreen),
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.momentums,
+                  value: Text(
+                    entry.sharesLabel,
+                    style: tokens.monoStyle(color: tokens.textSecondary),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _buildCopyableAddressRow(
+                  sheetContext,
+                  tokens,
+                  label: context.l10n.producerAddress,
+                  address: pillar.producerAddress.toString(),
+                ),
+                const SizedBox(height: 8),
+                _buildCopyableAddressRow(
+                  sheetContext,
+                  tokens,
+                  label: context.l10n.pillarRewardAddress,
+                  address: pillar.withdrawAddress.toString(),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    if (explorerBase.isNotEmpty) ...<Widget>[
+                      Expanded(
+                        child: SyriusPillButton(
+                          label: context.l10n.explorer,
+                          icon: Icons.open_in_new_rounded,
+                          height: 42,
+                          onPressed: () {
+                            final String normalized = explorerBase.endsWith('/')
+                                ? explorerBase.substring(
+                                    0,
+                                    explorerBase.length - 1,
+                                  )
+                                : explorerBase;
+                            final String pillarSlug = Uri.encodeComponent(
+                              pillar.name,
+                            );
+                            unawaited(
+                              NavigationUtils.openUrl(
+                                '$normalized/pillar/$pillarSlug',
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: SyriusGradientButton(
+                        label: isDelegated
+                            ? context.l10n.delegated
+                            : context.l10n.delegateKey,
+                        height: 42,
+                        expanded: true,
+                        onPressed: (isDelegated || isActionBusy || !canDelegate)
+                            ? null
+                            : () {
+                                Navigator.of(sheetContext).pop();
+                                setState(
+                                  () => _delegatingPillarName = pillar.name,
+                                );
+                                context.read<DelegationBloc>().add(
+                                  DelegationRequested(
+                                    address: widget.address,
+                                    pillarName: pillar.name,
+                                  ),
+                                );
+                              },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCopyableAddressRow(
+    BuildContext context,
+    SyriusThemeTokens tokens, {
+    required String label,
+    required String address,
+  }) {
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(label.toUpperCase(), style: tokens.microLabelStyle()),
+              const SizedBox(height: 2),
+              Text(
+                address,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tokens.monoStyle(
+                  fontSize: 11.5,
+                  color: tokens.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          iconSize: 17,
+          color: tokens.textMuted,
+          tooltip: context.l10n.copyAddress,
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: address));
+            if (context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                SnackBar(content: Text(context.l10n.addressCopied)),
+              );
+            }
+          },
+          icon: const Icon(Icons.copy_rounded),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPillarsSection(
+    BuildContext context, {
+    required bool hideBalances,
+  }) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
     final DelegationStatsBloc delBloc = context.watch<DelegationStatsBloc>();
     final FetchState<DelegationInfo> delState = delBloc.state;
     final DelegationInfo? delInfo =
@@ -1258,6 +1978,14 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
             _isFetchStateMatchingAddress(rewardBloc, widget.address)
         ? rewardState.data.znnAmount
         : BigInt.zero;
+    final MultipleBalanceState? balState =
+        _tryReadOptional<MultipleBalanceBloc>(context) != null
+        ? context.watch<MultipleBalanceBloc>().state
+        : null;
+    final BigInt? znnBalance = balState?.data?[widget.address.toString()]
+        ?.getBalance(kZnnCoin.tokenStandard);
+    final bool canDelegate =
+        znnBalance == null || canDelegateWithZnnBalance(znnBalance);
 
     return _PowStatusBuilder(
       builder: (BuildContext context, {required bool isPowGenerating}) {
@@ -1281,13 +2009,11 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
             if (!identical(_lastRequestedPillarsData, state.data)) {
               _lastRequestedPillarsData = null;
             }
-            final List<PillarInfo> filtered = query.isEmpty
-                ? allPillars
-                : allPillars
-                      .where(
-                        (PillarInfo p) => p.name.toLowerCase().contains(query),
-                      )
-                      .toList(growable: false);
+            final List<_PreparedMobilePillar> filtered = _prepareAndSortPillars(
+              allPillars,
+              hasCompleteNetworkTotals: state.hasReachedMax,
+              query: query,
+            );
             final String? fetchError = _resolvePillarsFetchError(
               context,
               state,
@@ -1308,12 +2034,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                 return false;
               },
               child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  12,
-                  4,
-                  12,
-                  24 + MediaQuery.viewInsetsOf(context).bottom,
-                ),
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
                 children: <Widget>[
                   if (fetchError != null) ...<Widget>[
                     _buildEarnErrorBanner(tokens, fetchError),
@@ -1342,7 +2063,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                               alignment: Alignment.centerLeft,
                               child: SyriusMetricBlock(
                                 label: context.l10n.toCollect,
-                                value: uiPrefs.hideBalances
+                                value: hideBalances
                                     ? '••••'
                                     : _pillarAmountFormat.format(
                                         double.tryParse(
@@ -1397,13 +2118,12 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                                     isLoading: isUndelegating,
                                     onPressed: isActionBusy
                                         ? null
-                                        : () {
-                                            context.read<UndelegateBloc>().add(
-                                              UndelegateRequested(
-                                                address: widget.address,
-                                              ),
-                                            );
-                                          },
+                                        : () => unawaited(
+                                            _confirmAndUndelegate(
+                                              context,
+                                              delInfo.name,
+                                            ),
+                                          ),
                                   ),
                                 ),
                             ],
@@ -1412,8 +2132,10 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                       ],
                     ),
                   ),
+                  _buildPillarRewardsChartCard(context, tokens),
                   const SizedBox(height: 10),
                   TextField(
+                    key: const Key('mobile_pillars_search_field'),
                     controller: _pillarSearchController,
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
@@ -1439,6 +2161,36 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SyriusSegmentedControl<_MobilePillarSortField>(
+                      key: const Key('mobile_pillars_sort_control'),
+                      compact: true,
+                      selected: _pillarSortField,
+                      onChanged: (_MobilePillarSortField next) {
+                        setState(() => _pillarSortField = next);
+                      },
+                      options: <SyriusSegmentOption<_MobilePillarSortField>>[
+                        SyriusSegmentOption<_MobilePillarSortField>(
+                          value: _MobilePillarSortField.weight,
+                          label: context.l10n.weight,
+                        ),
+                        SyriusSegmentOption<_MobilePillarSortField>(
+                          value: _MobilePillarSortField.apr,
+                          label: context.l10n.aprEst,
+                        ),
+                        SyriusSegmentOption<_MobilePillarSortField>(
+                          value: _MobilePillarSortField.uptime,
+                          label: context.l10n.uptime,
+                        ),
+                        SyriusSegmentOption<_MobilePillarSortField>(
+                          value: _MobilePillarSortField.name,
+                          label: context.l10n.name,
+                        ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 10),
                   SyriusCard(
                     child: Column(
@@ -1450,11 +2202,14 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                             context,
                             tokens,
                             filtered[i],
-                            isDelegated: delInfo?.name == filtered[i].name,
+                            isDelegated:
+                                delInfo?.name == filtered[i].pillar.name,
+                            canDelegate: canDelegate,
                             isActionBusy: isActionBusy,
                             isDelegatingThis:
                                 isDelegating &&
-                                _delegatingPillarName == filtered[i].name,
+                                _delegatingPillarName ==
+                                    filtered[i].pillar.name,
                           ),
                         ],
                         if (filtered.isEmpty)
@@ -1521,94 +2276,123 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   Widget _buildPillarRow(
     BuildContext context,
     SyriusThemeTokens tokens,
-    PillarInfo pillar, {
+    _PreparedMobilePillar entry, {
     required bool isDelegated,
+    required bool canDelegate,
     required bool isActionBusy,
     required bool isDelegatingThis,
   }) {
-    final double weightNum =
-        double.tryParse(pillar.weight.addDecimals(kZnnCoin.decimals)) ?? 0;
-    final String weightText =
-        '${_pillarAmountFormat.format(weightNum)} ${kZnnCoin.symbol}';
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Flexible(
-                      child: Text(
-                        pillar.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
+    final PillarInfo pillar = entry.pillar;
+    return InkWell(
+      key: Key('mobile_pillar_row_${pillar.name}'),
+      onTap: () => unawaited(
+        _showPillarDetailsSheet(
+          context,
+          entry,
+          isDelegated: isDelegated,
+          canDelegate: canDelegate,
+          isActionBusy: isActionBusy,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        '#${entry.rank}',
+                        style: tokens.monoStyle(
+                          fontSize: 11.5,
+                          color: tokens.textMuted,
                         ),
                       ),
-                    ),
-                    if (isDelegated) ...<Widget>[
                       const SizedBox(width: 6),
-                      SyriusStatusBadge(
-                        label: context.l10n.delegated,
-                        tone: SyriusBadgeTone.success,
+                      Flexible(
+                        child: Text(
+                          pillar.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
                       ),
+                      if (isDelegated) ...<Widget>[
+                        const SizedBox(width: 6),
+                        SyriusStatusBadge(
+                          label: context.l10n.delegated,
+                          tone: SyriusBadgeTone.success,
+                        ),
+                      ],
                     ],
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$weightText · ${pillar.giveDelegateRewardPercentage}%',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: tokens.monoStyle(
-                    fontSize: 11.5,
-                    color: tokens.textSecondary,
                   ),
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  Text(
+                    '${entry.weightLabel} · ${entry.uptimePercent}% · '
+                    '${entry.aprLabel} · ${entry.sharesLabel}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: tokens.monoStyle(
+                      fontSize: 11.5,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          SyriusPillButton(
-            key: Key('mobile_delegate_pillar_${pillar.name}'),
-            label: isDelegated
-                ? context.l10n.delegated
-                : context.l10n.delegateKey,
-            compact: true,
-            isLoading: isDelegatingThis,
-            onPressed: (isDelegated || isActionBusy)
-                ? null
-                : () {
-                    setState(() => _delegatingPillarName = pillar.name);
-                    context.read<DelegationBloc>().add(
-                      DelegationRequested(
-                        address: widget.address,
-                        pillarName: pillar.name,
-                      ),
-                    );
-                  },
-          ),
-        ],
+            const SizedBox(width: 8),
+            SyriusPillButton(
+              key: Key('mobile_delegate_pillar_${pillar.name}'),
+              label: isDelegated
+                  ? context.l10n.delegated
+                  : context.l10n.delegateKey,
+              compact: true,
+              isLoading: isDelegatingThis,
+              onPressed: (isDelegated || isActionBusy || !canDelegate)
+                  ? null
+                  : () {
+                      setState(() => _delegatingPillarName = pillar.name);
+                      context.read<DelegationBloc>().add(
+                        DelegationRequested(
+                          address: widget.address,
+                          pillarName: pillar.name,
+                        ),
+                      );
+                    },
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildPlasmaSection(BuildContext context) {
+  int _readLastMomentumHeight(BuildContext context) {
+    try {
+      return context.read<FusedPlasmaBloc>().lastMomentumHeight ?? 0;
+    } on Object {
+      return 0;
+    }
+  }
+
+  Widget _buildPlasmaSection(
+    BuildContext context, {
+    required bool hideBalances,
+  }) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
 
     return _PowStatusBuilder(
       builder: (BuildContext context, {required bool isPowGenerating}) {
         final bool isFusing =
             context.watch<FusePlasmaBloc>().state is FusePlasmaLoading;
         final bool isCancellingPlasma =
+            _batchCancellingPlasma ||
             context.watch<CancelPlasmaBloc>().state is CancelPlasmaLoading;
         final bool isActionBusy =
             isFusing || isCancellingPlasma || isPowGenerating;
@@ -1627,19 +2411,28 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                 if (!identical(_lastRequestedPlasmaData, fusedState.data)) {
                   _lastRequestedPlasmaData = null;
                 }
+                final Set<Hash> revocableIds = entries
+                    .where((FusionEntryWrapper w) => w.isRevocable)
+                    .map((FusionEntryWrapper w) => w.fusionEntry.id)
+                    .toSet();
+                _selectedFusionIds.removeWhere(
+                  (Hash id) => !revocableIds.contains(id),
+                );
+                final int lastMomentumHeight = _readLastMomentumHeight(context);
                 final PlasmaInfoWrapper? currentPlasmaInfo = _findCurrentPlasma(
                   context,
                 );
                 final int plasmaVal =
                     currentPlasmaInfo?.plasmaInfo.currentPlasma ?? 0;
                 final int maxPlasma = math.max(
-                  currentPlasmaInfo?.plasmaInfo.maxPlasma ?? 100000,
+                  currentPlasmaInfo?.plasmaInfo.maxPlasma ??
+                      kPlasmaHighThreshold,
                   1,
                 );
                 final double progress = (plasmaVal / maxPlasma).clamp(0.0, 1.0);
                 final BigInt fusedQsr =
                     currentPlasmaInfo?.plasmaInfo.qsrAmount ?? BigInt.zero;
-                final int sendsEst = plasmaVal ~/ 21000;
+                final int sendsEst = plasmaVal ~/ minPlasmaAmount.toInt();
                 final String? fetchError = _resolvePlasmaFetchError(
                   context,
                   fusedState,
@@ -1659,12 +2452,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                     return false;
                   },
                   child: ListView(
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      4,
-                      12,
-                      24 + MediaQuery.viewInsetsOf(context).bottom,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
                     children: <Widget>[
                       if (fetchError != null) ...<Widget>[
                         _buildEarnErrorBanner(tokens, fetchError),
@@ -1746,7 +2534,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                                     alignment: Alignment.centerLeft,
                                     child: SyriusMetricBlock(
                                       label: context.l10n.fused,
-                                      value: uiPrefs.hideBalances
+                                      value: hideBalances
                                           ? '••••'
                                           : _stakeAmountFormat.format(
                                               double.tryParse(
@@ -1789,6 +2577,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                         _buildFuseCard(
                           context,
                           tokens,
+                          hideBalances: hideBalances,
                           isActionBusy: isActionBusy,
                           isFusing: isFusing,
                         ),
@@ -1801,17 +2590,48 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                             Padding(
                               padding: const EdgeInsets.fromLTRB(
                                 16,
+                                10,
                                 12,
-                                16,
-                                12,
+                                10,
                               ),
-                              child: Text(
-                                context.l10n.fusedPlasmaTitle,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: tokens.textPrimary,
-                                ),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      context.l10n.fusedPlasmaTitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_selectedFusionIds
+                                      .isNotEmpty) ...<Widget>[
+                                    const SizedBox(width: 8),
+                                    SyriusPillButton(
+                                      key: const Key(
+                                        'mobile_plasma_batch_cancel_button',
+                                      ),
+                                      label: context.l10n.cancelFusesCount(
+                                        _selectedFusionIds.length,
+                                      ),
+                                      compact: true,
+                                      destructive: true,
+                                      isLoading: _batchCancellingPlasma,
+                                      onPressed: isActionBusy
+                                          ? null
+                                          : () => unawaited(
+                                              _batchCancelSelectedPlasma(
+                                                context,
+                                                entries,
+                                              ),
+                                            ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                             const SyriusDivider(),
@@ -1836,8 +2656,11 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                                 _buildFusionRow(
                                   context,
                                   tokens,
-                                  uiPrefs,
                                   entries[i],
+                                  hideBalances: hideBalances,
+                                  lastMomentumHeight: lastMomentumHeight,
+                                  showSelectionCheckbox:
+                                      revocableIds.length > 1,
                                   isActionBusy: isActionBusy,
                                   isCancellingThis:
                                       isCancellingPlasma &&
@@ -1918,6 +2741,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   Widget _buildFuseCard(
     BuildContext context,
     SyriusThemeTokens tokens, {
+    required bool hideBalances,
     required bool isActionBusy,
     required bool isFusing,
   }) {
@@ -1929,37 +2753,188 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
           kQsrCoin.tokenStandard,
         ) ??
         BigInt.zero;
-    final String amountText = _fuseAmountController.text.trim();
-    final String? amountError = amountText.isNotEmpty
-        ? InputValidators.correctValue(
-            amountText,
-            availableQsr,
-            kQsrCoin.decimals,
-            fuseMinQsrAmount,
-            canBeEqualToMin: true,
-            l10n: context.l10n,
-          )
+    final BigInt maxWholeQsr = truncateToWholeQsr(availableQsr);
+    final List<String> walletAddresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toList();
+    if (!walletAddresses.contains(widget.address.toString())) {
+      walletAddresses.insert(0, widget.address.toString());
+    }
+    final String beneficiary = _useCustomBeneficiary
+        ? _beneficiaryController.text.trim()
+        : (walletAddresses.contains(_selectedBeneficiary)
+              ? _selectedBeneficiary
+              : widget.address.toString());
+    final String? beneficiaryError =
+        _useCustomBeneficiary && beneficiary.isNotEmpty
+        ? InputValidators.checkAddress(beneficiary, l10n: context.l10n)
         : null;
-    final bool valid = amountText.isNotEmpty && amountError == null;
+    final String amountText = _fuseAmountController.text.trim();
+    String? amountError;
+    if (amountText.isNotEmpty) {
+      if (!isIntegerQsrAmount(amountText)) {
+        amountError = context.l10n.enterWholeNumberAmount;
+      } else {
+        amountError = InputValidators.correctValue(
+          amountText,
+          availableQsr,
+          kQsrCoin.decimals,
+          fuseMinQsrAmount,
+          canBeEqualToMin: true,
+          l10n: context.l10n,
+        );
+      }
+    }
+    final bool valid =
+        amountText.isNotEmpty &&
+        amountError == null &&
+        beneficiaryError == null &&
+        canFusePlasma(
+          amountText: amountText,
+          maxQsrBalance: availableQsr,
+          beneficiaryAddress: beneficiary,
+        );
 
     return SyriusCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Text(
-            context.l10n.fusePlasmaTitle,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: tokens.textPrimary,
-            ),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  context.l10n.fusePlasmaTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  '${context.l10n.available}: '
+                  '${_formatStakeRaw(
+                    availableQsr,
+                    kQsrCoin.decimals,
+                    hidden: hideBalances,
+                  )} ${kQsrCoin.symbol}',
+                  key: const Key('mobile_fuse_available_qsr'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: <Widget>[
+              Text(
+                context.l10n.beneficiary.toUpperCase(),
+                style: tokens.microLabelStyle(),
+              ),
+              SyriusGhostButton(
+                key: const Key('mobile_fuse_toggle_custom_beneficiary'),
+                label: _useCustomBeneficiary
+                    ? context.l10n.thisAddress
+                    : context.l10n.anotherAddress,
+                fontSize: 11.5,
+                onPressed: isActionBusy
+                    ? null
+                    : () => setState(() {
+                        _useCustomBeneficiary = !_useCustomBeneficiary;
+                        if (!_useCustomBeneficiary) {
+                          _selectedBeneficiary = widget.address.toString();
+                        } else {
+                          _beneficiaryController.clear();
+                        }
+                      }),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_useCustomBeneficiary)
+            TextField(
+              key: const Key('mobile_fuse_beneficiary_field'),
+              controller: _beneficiaryController,
+              style: tokens.monoStyle(
+                fontSize: 12.5,
+                color: tokens.textPrimary,
+              ),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceElevated,
+                hintText: context.l10n.beneficiaryAddress,
+                errorText: beneficiaryError,
+                errorMaxLines: 2,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            )
+          else
+            DropdownButtonFormField<String>(
+              key: const Key('mobile_fuse_beneficiary_dropdown'),
+              initialValue: walletAddresses.contains(_selectedBeneficiary)
+                  ? _selectedBeneficiary
+                  : walletAddresses.first,
+              isExpanded: true,
+              dropdownColor: tokens.surfaceElevated,
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: tokens.surfaceElevated,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              items: walletAddresses
+                  .map(
+                    (String addr) => DropdownMenuItem<String>(
+                      value: addr,
+                      child: Text(
+                        '${ZenonAddressUtils.getLabel(addr)} '
+                        '(${WalletUtils.shortenAddress(addr)})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(growable: false),
+              onChanged: isActionBusy
+                  ? null
+                  : (String? value) {
+                      if (value != null) {
+                        setState(() => _selectedBeneficiary = value);
+                      }
+                    },
+            ),
+          const SizedBox(height: 12),
           TextField(
             key: const Key('mobile_fuse_amount_field'),
             controller: _fuseAmountController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            keyboardType: TextInputType.number,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               filled: true,
@@ -1969,6 +2944,19 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
               errorMaxLines: 2,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
+              ),
+              suffixIcon: TextButton(
+                key: const Key('mobile_fuse_max_button'),
+                onPressed: maxWholeQsr >= fuseMinQsrAmount && !isActionBusy
+                    ? () {
+                        setState(() {
+                          _fuseAmountController.text = maxWholeQsr.addDecimals(
+                            kQsrCoin.decimals,
+                          );
+                        });
+                      }
+                    : null,
+                child: Text(context.l10n.max.toUpperCase()),
               ),
             ),
           ),
@@ -1983,7 +2971,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                 ? () {
                     context.read<FusePlasmaBloc>().add(
                       FusePlasmaRequested(
-                        beneficiaryAddress: widget.address.toString(),
+                        beneficiaryAddress: beneficiary,
                         amount: amountText.extractDecimals(kQsrCoin.decimals),
                         fromAddress: widget.address,
                       ),
@@ -1996,24 +2984,78 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     );
   }
 
+  String _formatCountdown(int seconds) {
+    if (seconds <= 0) {
+      return '<1m';
+    }
+    final int hours = seconds ~/ 3600;
+    final int minutes = (seconds % 3600) ~/ 60;
+    if (hours > 0) {
+      return '${hours}h ${minutes}m';
+    }
+    if (minutes > 0) {
+      return '${minutes}m';
+    }
+    return '${seconds}s';
+  }
+
   Widget _buildFusionRow(
     BuildContext context,
     SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
     FusionEntryWrapper wrapper, {
+    required bool hideBalances,
+    required int lastMomentumHeight,
+    required bool showSelectionCheckbox,
     required bool isActionBusy,
     required bool isCancellingThis,
   }) {
     final FusionEntry entry = wrapper.fusionEntry;
     final String formattedQsr = entry.qsrAmount.addDecimals(kQsrCoin.decimals);
-    final String qsrText = uiPrefs.hideBalances
+    final String qsrText = hideBalances
         ? '•••• ${kQsrCoin.symbol}'
         : '$formattedQsr ${kQsrCoin.symbol}';
+    final String beneficiaryStr = entry.beneficiary.toString();
+    final bool isSelf = beneficiaryStr == widget.address.toString();
+    final String beneficiaryLabel = isSelf
+        ? context.l10n.thisAddress
+        : ZenonAddressUtils.getLabel(beneficiaryStr);
+    final int countdownSec = (!wrapper.isRevocable && lastMomentumHeight > 0)
+        ? computeFusionCountdownSeconds(
+            lastMomentumHeight: lastMomentumHeight,
+            expirationHeight: entry.expirationHeight,
+          )
+        : 0;
+    final String lockLabel = wrapper.isRevocable
+        ? context.l10n.cancelable
+        : (countdownSec > 0
+              ? '~${_formatCountdown(countdownSec)} '
+                    '(#${entry.expirationHeight})'
+              : '#${entry.expirationHeight}');
+    final bool isSelected = _selectedFusionIds.contains(entry.id);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       child: Row(
         children: <Widget>[
+          if (showSelectionCheckbox && wrapper.isRevocable) ...<Widget>[
+            Checkbox(
+              key: Key('mobile_select_plasma_${entry.id}'),
+              value: isSelected,
+              visualDensity: VisualDensity.compact,
+              onChanged: isActionBusy
+                  ? null
+                  : (bool? checked) {
+                      setState(() {
+                        if (checked ?? false) {
+                          _selectedFusionIds.add(entry.id);
+                        } else {
+                          _selectedFusionIds.remove(entry.id);
+                        }
+                      });
+                    },
+            ),
+            const SizedBox(width: 2),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2028,11 +3070,19 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                     color: tokens.textPrimary,
                   ),
                 ),
+                const SizedBox(height: 2),
+                Text(
+                  beneficiaryLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tokens.monoStyle(
+                    fontSize: 11.5,
+                    color: tokens.textMuted,
+                  ),
+                ),
                 const SizedBox(height: 4),
                 SyriusStatusBadge(
-                  label: wrapper.isRevocable
-                      ? context.l10n.cancelable
-                      : '#${entry.expirationHeight}',
+                  label: lockLabel,
                   tone: wrapper.isRevocable
                       ? SyriusBadgeTone.success
                       : SyriusBadgeTone.info,
@@ -2049,15 +3099,104 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
               isLoading: isCancellingThis,
               onPressed: isActionBusy
                   ? null
-                  : () {
-                      setState(() => _cancellingPlasmaId = entry.id);
-                      context.read<CancelPlasmaBloc>().add(
-                        CancelPlasmaRequested(plasmaHash: entry.id),
-                      );
-                    },
+                  : () =>
+                        unawaited(_confirmAndCancelPlasma(context, entry.id)),
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _MobileRewardsChart extends StatelessWidget {
+  const _MobileRewardsChart({
+    required this.rewardsHistoryList,
+    required this.includeZnn,
+    required this.includeQsr,
+  });
+
+  final RewardHistoryList rewardsHistoryList;
+  final bool includeZnn;
+  final bool includeQsr;
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final ThemeData baseTheme = Theme.of(context);
+    final List<RewardHistoryEntry> ordered = rewardsHistoryList.list.reversed
+        .toList();
+
+    BigInt maxZnn = ordered.first.znnAmount;
+    BigInt maxQsr = ordered.first.qsrAmount;
+    for (final RewardHistoryEntry e in ordered) {
+      if (e.znnAmount > maxZnn) {
+        maxZnn = e.znnAmount;
+      }
+      if (e.qsrAmount > maxQsr) {
+        maxQsr = e.qsrAmount;
+      }
+    }
+    final num maxZnnNum = includeZnn
+        ? maxZnn.addDecimals(coinDecimals).toNum()
+        : 0;
+    final num maxQsrNum = includeQsr
+        ? maxQsr.addDecimals(coinDecimals).toNum()
+        : 0;
+    final num maxVal = math.max(maxZnnNum, maxQsrNum);
+    final TextStyle axisStyle = tokens.monoStyle(
+      fontSize: 10.5,
+      color: tokens.textMuted,
+    );
+
+    return Theme(
+      data: baseTheme.copyWith(
+        colorScheme: baseTheme.colorScheme.copyWith(
+          surface: tokens.surfaceElevated,
+        ),
+        textTheme: baseTheme.textTheme.copyWith(titleSmall: axisStyle),
+      ),
+      child: DefaultTextStyle(
+        style: axisStyle,
+        child: StandardChart(
+          maxY: maxVal < 1.0 ? maxVal.toDouble() : maxVal.ceilToDouble(),
+          lineBarsData: <LineChartBarData>[
+            if (includeZnn)
+              StandardLineChartBarData(
+                color: tokens.znnInk,
+                spots: List<FlSpot>.generate(
+                  ordered.length,
+                  (int index) => FlSpot(
+                    index.toDouble(),
+                    ordered[index].znnAmount
+                        .addDecimals(coinDecimals)
+                        .toNum()
+                        .toDouble(),
+                  ),
+                ),
+              ),
+            if (includeQsr)
+              StandardLineChartBarData(
+                color: tokens.qsrInk,
+                spots: List<FlSpot>.generate(
+                  ordered.length,
+                  (int index) => FlSpot(
+                    index.toDouble(),
+                    ordered[index].qsrAmount
+                        .addDecimals(coinDecimals)
+                        .toNum()
+                        .toDouble(),
+                  ),
+                ),
+              ),
+          ],
+          lineBarDotSymbol: includeZnn && !includeQsr
+              ? kZnnCoin.symbol
+              : (!includeZnn && includeQsr ? kQsrCoin.symbol : ''),
+          titlesReferenceDate: DateTime.fromMillisecondsSinceEpoch(
+            genesisTimestamp * 1000,
+          ).add(Duration(days: ordered.last.epoch + 1)),
+        ),
       ),
     );
   }

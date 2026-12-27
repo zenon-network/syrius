@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -7,13 +8,32 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_contacts_sheet.dart';
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 enum _MobileActivityFilter { all, sent, received, pending }
+
+final class _MobileActivityMeta {
+  const _MobileActivityMeta({
+    required this.label,
+    required this.icon,
+    required this.color,
+    this.subtitle,
+    this.tintLabel = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final String? subtitle;
+  final bool tintLabel;
+}
 
 /// Mobile adaptation of the Syrius desktop Activity card (Screens 01–06).
 class MobileActivityTab extends StatefulWidget {
@@ -36,11 +56,27 @@ class MobileActivityTab extends StatefulWidget {
 
 class _MobileActivityTabState extends State<MobileActivityTab> {
   static final NumberFormat _amountFormat = NumberFormat('#,##0.########');
+  static final DateFormat _detailDateFormat = DateFormat('d MMM yyyy · HH:mm');
   static const double _loadMoreScrollThresholdPx = 160;
+  static const int _kAbiCacheMaxEntries = 256;
+
+  static final String _kPlasmaAddressStr = plasmaAddress.toString();
+  static final String _kStakeAddressStr = stakeAddress.toString();
+  static final String _kPillarAddressStr = pillarAddress.toString();
+  static final String _kSentinelAddressStr = sentinelAddress.toString();
+  static final String _kTokenAddressStr = tokenAddress.toString();
+  static final String _kHtlcAddressStr = htlcAddress.toString();
+  static final String _kSwapAddressStr = swapAddress.toString();
+  static final String _kBridgeAddressStr = bridgeAddress.toString();
+  static final String _kLiquidityAddressStr = liquidityAddress.toString();
+  static final String _kAcceleratorAddressStr = acceleratorAddress.toString();
+
   _MobileActivityFilter _filter = _MobileActivityFilter.all;
   bool _allAddresses = false;
+  String? _scopedAddress;
   ShellNavigationController? _shellNavigation;
   final Set<String> _receivingHashes = <String>{};
+  final Map<String, BlockData?> _abiCache = <String, BlockData?>{};
   List<AccountBlock>? _lastRequestedLatestData;
   List<AccountBlock>? _lastRequestedPendingData;
 
@@ -87,6 +123,9 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (mounted && next != _allAddresses) {
       setState(() {
         _allAddresses = next;
+        if (next) {
+          _scopedAddress = null;
+        }
         _lastRequestedLatestData = null;
       });
     }
@@ -114,6 +153,240 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     }
   }
 
+  String _activeSingleAddress() {
+    if (_scopedAddress != null && _scopedAddress!.isNotEmpty) {
+      return _scopedAddress!;
+    }
+    return kSelectedAddress ?? '';
+  }
+
+  Address? _latestQueryAddress() {
+    if (_allAddresses) {
+      return null;
+    }
+    final String addr = _activeSingleAddress();
+    return addr.isNotEmpty ? Address.parse(addr) : null;
+  }
+
+  static BlockData? _tryDecodeAbi(Abi abi, List<int> data) {
+    if (data.isEmpty) {
+      return null;
+    }
+    try {
+      return AccountBlockUtils.getDecodedBlockData(abi, data);
+    } on Object {
+      return null;
+    }
+  }
+
+  BlockData? _tryDecodeAbiCached(AccountBlock info, String abiKey, Abi abi) {
+    if (info.data.isEmpty) {
+      return null;
+    }
+    final String cacheKey = '$abiKey:${info.hash}';
+    if (_abiCache.containsKey(cacheKey)) {
+      return _abiCache[cacheKey];
+    }
+    if (_abiCache.length >= _kAbiCacheMaxEntries && _abiCache.isNotEmpty) {
+      _abiCache.remove(_abiCache.keys.first);
+    }
+    final BlockData? decoded = _tryDecodeAbi(abi, info.data);
+    _abiCache[cacheKey] = decoded;
+    return decoded;
+  }
+
+  _MobileActivityMeta _classifyActivity(
+    AppLocalizations l10n,
+    SyriusThemeTokens tokens, {
+    required AccountBlock info,
+    required bool isReceive,
+    required bool isPending,
+  }) {
+    if (isPending) {
+      return _MobileActivityMeta(
+        label: l10n.pending,
+        icon: Icons.arrow_downward_rounded,
+        color: tokens.infoForeground,
+        tintLabel: true,
+      );
+    }
+    if (info.data.isNotEmpty && ZapMessageCodec.isZapData(info.data)) {
+      return _MobileActivityMeta(
+        label: l10n.zap,
+        icon: Icons.bolt_rounded,
+        color: tokens.znnInk,
+        tintLabel: true,
+      );
+    }
+
+    final String target = info.toAddress.toString();
+    final String source = info.address.toString();
+    final bool mayBeContract =
+        target.startsWith('z1qxemdedded') || source.startsWith('z1qxemdedded');
+
+    if (mayBeContract) {
+      if (target == _kPlasmaAddressStr || source == _kPlasmaAddressStr) {
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'plasma',
+          Definitions.plasma,
+        );
+        final String? benAddr = decoded?.params['address']?.toString();
+        final String plasmaSub = benAddr != null && benAddr.isNotEmpty
+            ? '${l10n.plasma}, ${ZenonAddressUtils.getLabel(benAddr)}'
+            : l10n.plasma;
+        return _MobileActivityMeta(
+          label: decoded?.function == 'Cancel' ? l10n.plasma : l10n.fused,
+          icon: Icons.bolt_outlined,
+          color: tokens.textSecondary,
+          subtitle: plasmaSub,
+        );
+      }
+
+      if (target == _kStakeAddressStr || source == _kStakeAddressStr) {
+        if (isReceive) {
+          return _MobileActivityMeta(
+            label: l10n.reward,
+            icon: Icons.monetization_on_outlined,
+            color: tokens.znnInk,
+            tintLabel: true,
+            subtitle: l10n.stake,
+          );
+        }
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'stake',
+          Definitions.stake,
+        );
+        String? durationSub;
+        final Object? durationRaw = decoded?.params['durationInSec'];
+        final int? durationSec = durationRaw is BigInt
+            ? durationRaw.toInt()
+            : durationRaw is int
+            ? durationRaw
+            : null;
+        if (durationSec != null && durationSec > 0) {
+          final int months = math.max(1, (durationSec / (30 * 86400)).round());
+          durationSub = l10n.monthsCount(months);
+        }
+        return _MobileActivityMeta(
+          label: decoded?.function == 'Cancel' ? l10n.stake : l10n.staked,
+          icon: Icons.monetization_on_outlined,
+          color: tokens.textSecondary,
+          subtitle: durationSub,
+        );
+      }
+
+      if (target == _kPillarAddressStr || source == _kPillarAddressStr) {
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'pillar',
+          Definitions.pillar,
+        );
+        final String? pillarName = decoded?.params['name']?.toString();
+        if (isReceive) {
+          return _MobileActivityMeta(
+            label: l10n.reward,
+            icon: Icons.monetization_on_outlined,
+            color: tokens.znnInk,
+            tintLabel: true,
+            subtitle: pillarName != null && pillarName.isNotEmpty
+                ? '${l10n.delegation}, $pillarName'
+                : l10n.delegation,
+          );
+        }
+        final bool isDelegate =
+            decoded == null ||
+            decoded.function == 'Delegate' ||
+            decoded.function == 'Undelegate';
+        return _MobileActivityMeta(
+          label: isDelegate ? l10n.delegated : l10n.pillar,
+          icon: Icons.layers_outlined,
+          color: tokens.textSecondary,
+          subtitle: pillarName != null && pillarName.isNotEmpty
+              ? pillarName
+              : null,
+        );
+      }
+
+      if (target == _kSentinelAddressStr || source == _kSentinelAddressStr) {
+        if (isReceive) {
+          return _MobileActivityMeta(
+            label: l10n.reward,
+            icon: Icons.monetization_on_outlined,
+            color: tokens.znnInk,
+            tintLabel: true,
+            subtitle: l10n.sentinel,
+          );
+        }
+        return _MobileActivityMeta(
+          label: l10n.sentinel,
+          icon: Icons.shield_outlined,
+          color: tokens.textSecondary,
+          subtitle: l10n.sentinel,
+        );
+      }
+
+      if (target == _kTokenAddressStr || source == _kTokenAddressStr) {
+        final BlockData? decoded = _tryDecodeAbiCached(
+          info,
+          'token',
+          Definitions.token,
+        );
+        final String? tokenSymbol = decoded?.params['tokenSymbol']?.toString();
+        return _MobileActivityMeta(
+          label: l10n.token,
+          icon: Icons.toll_outlined,
+          color: tokens.textSecondary,
+          subtitle: tokenSymbol != null && tokenSymbol.isNotEmpty
+              ? tokenSymbol
+              : l10n.token,
+        );
+      }
+
+      if (target == _kHtlcAddressStr ||
+          source == _kHtlcAddressStr ||
+          target == _kSwapAddressStr ||
+          source == _kSwapAddressStr ||
+          target == _kBridgeAddressStr ||
+          source == _kBridgeAddressStr ||
+          target == _kLiquidityAddressStr ||
+          source == _kLiquidityAddressStr) {
+        return _MobileActivityMeta(
+          label: l10n.swap,
+          icon: Icons.swap_horiz_rounded,
+          color: isReceive ? tokens.znnInk : tokens.textSecondary,
+          tintLabel: isReceive,
+        );
+      }
+
+      if (target == _kAcceleratorAddressStr ||
+          source == _kAcceleratorAddressStr) {
+        return _MobileActivityMeta(
+          label: l10n.accelerator,
+          icon: Icons.rocket_launch_outlined,
+          color: isReceive ? tokens.znnInk : tokens.textSecondary,
+          tintLabel: isReceive,
+          subtitle: l10n.accelerator,
+        );
+      }
+    }
+
+    if (isReceive) {
+      return _MobileActivityMeta(
+        label: l10n.received,
+        icon: Icons.arrow_downward_rounded,
+        color: tokens.successForeground,
+        tintLabel: true,
+      );
+    }
+    return _MobileActivityMeta(
+      label: l10n.sent,
+      icon: Icons.arrow_upward_rounded,
+      color: tokens.textSecondary,
+    );
+  }
+
   Future<void> _receivePendingBlock(Hash hash) async {
     final String hashKey = hash.toString();
     if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
@@ -126,8 +399,8 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
       if (!mounted) {
         return;
       }
-      final String? selected = kSelectedAddress;
-      if (selected != null && selected.isNotEmpty) {
+      final String selected = _activeSingleAddress();
+      if (selected.isNotEmpty) {
         context.read<PendingTransactionsBloc>().add(
           InfiniteListRefreshRequested(address: Address.parse(selected)),
         );
@@ -152,15 +425,6 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     }
   }
 
-  Address? _latestQueryAddress() {
-    if (_allAddresses) {
-      return null;
-    }
-    return kSelectedAddress != null && kSelectedAddress!.isNotEmpty
-        ? Address.parse(kSelectedAddress!)
-        : null;
-  }
-
   ValueListenable<bool>? _tryLoadingMoreListenable<T>(
     InfiniteListBloc<T> bloc,
   ) {
@@ -182,8 +446,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (!force && state.status == InfiniteListStatus.failure) {
       return;
     }
-    if (!_allAddresses &&
-        (kSelectedAddress == null || kSelectedAddress!.isEmpty)) {
+    if (!_allAddresses && _activeSingleAddress().isEmpty) {
       return;
     }
     final LatestTransactionsBloc bloc = context.read<LatestTransactionsBloc>();
@@ -209,8 +472,8 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (!force && state.status == InfiniteListStatus.failure) {
       return;
     }
-    final String? selected = kSelectedAddress;
-    if (selected == null || selected.isEmpty) {
+    final String selected = _activeSingleAddress();
+    if (selected.isEmpty) {
       return;
     }
     final PendingTransactionsBloc bloc = context
@@ -268,12 +531,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     );
   }
 
-  String _shorten(String value) {
-    if (value.length <= 14) {
-      return value;
-    }
-    return '${value.substring(0, 7)}…${value.substring(value.length - 5)}';
-  }
+  String _shorten(String value) => WalletUtils.shortenAddress(value);
 
   String _formatAmount(BigInt raw, int decimals, {required bool hidden}) {
     if (hidden) {
@@ -287,7 +545,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (_allAddresses) {
       return context.l10n.allAddresses;
     }
-    final String selected = kSelectedAddress ?? '';
+    final String selected = _activeSingleAddress();
     final String? customLabel = selected.isNotEmpty
         ? kAddressLabelMap[selected]
         : null;
@@ -300,34 +558,211 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     return context.l10n.addressNumber(1);
   }
 
-  void _toggleAddressScope(BuildContext context) {
-    final bool next = !_allAddresses;
+  void _applyAddressScope(
+    BuildContext context, {
+    required bool allAddresses,
+    String? specificAddress,
+  }) {
     setState(() {
-      _allAddresses = next;
+      _allAddresses = allAddresses;
+      _scopedAddress = allAddresses ? null : specificAddress;
       _lastRequestedLatestData = null;
+      _lastRequestedPendingData = null;
     });
     if (_shellNavigation != null &&
-        _shellNavigation!.dashboardAllAddressesFilter.value != next) {
-      _shellNavigation!.dashboardAllAddressesFilter.value = next;
+        _shellNavigation!.dashboardAllAddressesFilter.value != allAddresses) {
+      _shellNavigation!.dashboardAllAddressesFilter.value = allAddresses;
     }
     context.read<LatestTransactionsBloc>().add(
       InfiniteListRefreshRequested(address: _latestQueryAddress()),
     );
+    final String single = _activeSingleAddress();
+    if (!allAddresses && single.isNotEmpty) {
+      context.read<PendingTransactionsBloc>().add(
+        InfiniteListRefreshRequested(address: Address.parse(single)),
+      );
+    }
+  }
+
+  Future<void> _openAddressScopeSheet(BuildContext context) async {
+    final List<String> addresses = kDefaultAddressList
+        .whereType<String>()
+        .where((String a) => a.isNotEmpty)
+        .toList(growable: false);
+    if (addresses.length <= 1) {
+      _applyAddressScope(
+        context,
+        allAddresses: !_allAddresses,
+        specificAddress: addresses.firstOrNull,
+      );
+      return;
+    }
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final String? picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: tokens.border),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.65,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: tokens.borderStrong,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    context.l10n.addresses,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const SyriusDivider(),
+                  ListTile(
+                    key: const Key('mobile_activity_scope_all_option'),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    leading: Icon(
+                      _allAddresses
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      size: 18,
+                      color: _allAddresses ? tokens.znnGreen : tokens.textMuted,
+                    ),
+                    title: Text(
+                      context.l10n.allAddresses,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    onTap: () => Navigator.of(sheetContext).pop('__ALL__'),
+                  ),
+                  const SyriusDivider(),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: addresses.length,
+                      separatorBuilder: (_, _) => const SyriusDivider(),
+                      itemBuilder: (_, int index) {
+                        final String addr = addresses[index];
+                        final bool selected =
+                            !_allAddresses && _activeSingleAddress() == addr;
+                        return ListTile(
+                          key: Key('mobile_activity_scope_addr_$addr'),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                          ),
+                          leading: Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            size: 18,
+                            color: selected
+                                ? tokens.znnGreen
+                                : tokens.textMuted,
+                          ),
+                          title: Text(
+                            ZenonAddressUtils.getLabel(addr),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _shorten(addr),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: tokens.monoStyle(
+                              fontSize: 11.5,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                          onTap: () => Navigator.of(sheetContext).pop(addr),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!context.mounted || picked == null) {
+      return;
+    }
+    if (picked == '__ALL__') {
+      _applyAddressScope(context, allAddresses: true);
+    } else {
+      _applyAddressScope(
+        context,
+        allAddresses: false,
+        specificAddress: picked,
+      );
+    }
+  }
+
+  String _resolveExplorerBaseUrl(String preferredExplorer) {
+    final int chainId = getChainIdentifier();
+    if (chainId == kChainIdDefaultValue && preferredExplorer.isNotEmpty) {
+      return preferredExplorer;
+    }
+    return widget.network.explorerUrl;
   }
 
   Future<void> _showTransactionDetails(
     BuildContext context,
     AccountBlock txBlock, {
     required bool isPending,
+    required String selectedExplorer,
   }) async {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isReceive = BlockUtils.isReceiveBlock(txBlock.blockType);
     final AccountBlock info = (isReceive && txBlock.pairedAccountBlock != null)
         ? txBlock.pairedAccountBlock!
         : txBlock;
+    final _MobileActivityMeta meta = _classifyActivity(
+      context.l10n,
+      tokens,
+      info: info,
+      isReceive: isReceive,
+      isPending: isPending,
+    );
     final String symbol = info.token?.symbol ?? kZnnCoin.symbol;
     final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
     final String hash = info.hash.toString();
+    final int tsMs = info.confirmationTimestampMs > 0
+        ? info.confirmationTimestampMs
+        : txBlock.confirmationTimestampMs;
+    final String explorerBase = _resolveExplorerBaseUrl(selectedExplorer);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -362,45 +797,66 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Row(
                   children: <Widget>[
                     Expanded(
-                      child: Text(
-                        context.l10n.transactionDetails,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            context.l10n.transactionDetails,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                          if (meta.subtitle != null &&
+                              meta.subtitle!.isNotEmpty)
+                            Text(
+                              meta.subtitle!,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
                     SyriusStatusBadge(
-                      label: isPending
-                          ? context.l10n.pending
-                          : (isReceive
-                                ? context.l10n.received
-                                : context.l10n.sent),
+                      label: isPending ? context.l10n.pending : meta.label,
                       tone: isPending
                           ? SyriusBadgeTone.info
-                          : (isReceive
-                                ? SyriusBadgeTone.success
-                                : SyriusBadgeTone.neutral),
+                          : SyriusBadgeTone.success,
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 const SyriusDivider(),
-                const SizedBox(height: 12),
-                _buildDetailRow(
-                  tokens,
-                  label: context.l10n.amount,
-                  value: '${info.amount.addDecimals(decimals)} $symbol',
+                const SizedBox(height: 14),
+                Text(
+                  '${info.amount.addDecimals(decimals)} $symbol',
+                  style: tokens.monoStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.textPrimary,
+                  ),
                 ),
-                const SizedBox(height: 10),
+                if (tsMs > 0) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    '${_detailDateFormat.format(
+                      DateTime.fromMillisecondsSinceEpoch(tsMs),
+                    )} (${formatMobileRelativeAge(context, tsMs)})',
+                    key: const Key('mobile_activity_detail_timestamp'),
+                    style: tokens.monoStyle(
+                      fontSize: 11.5,
+                      color: tokens.textMuted,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
                 _buildDetailRow(
                   tokens,
                   label: context.l10n.from,
@@ -457,33 +913,46 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                         label: context.l10n.hash,
                         icon: Icons.copy_rounded,
                         height: 42,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        onPressed: () {
-                          unawaited(
-                            Clipboard.setData(ClipboardData(text: hash)),
-                          );
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: hash));
+                          if (!sheetContext.mounted) {
+                            return;
+                          }
                           Navigator.of(sheetContext).pop();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(context.l10n.copiedToClipboard),
+                              ),
+                            );
+                          }
                         },
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: SyriusGradientButton(
-                        label: context.l10n.viewOnExplorer,
-                        icon: Icons.open_in_new_rounded,
-                        height: 42,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        expanded: true,
-                        onPressed: () {
-                          Navigator.of(sheetContext).pop();
-                          unawaited(
-                            NavigationUtils.openUrl(
-                              '${widget.network.explorerUrl}/transaction/$hash',
-                            ),
-                          );
-                        },
+                    if (explorerBase.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: SyriusGradientButton(
+                          label: context.l10n.viewOnExplorer,
+                          icon: Icons.open_in_new_rounded,
+                          height: 42,
+                          expanded: true,
+                          onPressed: () {
+                            final String normalized = explorerBase.endsWith('/')
+                                ? explorerBase.substring(
+                                    0,
+                                    explorerBase.length - 1,
+                                  )
+                                : explorerBase;
+                            unawaited(
+                              NavigationUtils.openUrl(
+                                '$normalized/transaction/$hash',
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ],
@@ -515,106 +984,158 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    final AppUiPreferencesNotifier uiPrefs = context
-        .watch<AppUiPreferencesNotifier>();
     context.watch<SelectedAddressNotifier>();
 
-    return RefreshIndicator(
-      color: tokens.znnGreen,
-      onRefresh: widget.onRefreshRequested,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: SyriusCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            context.l10n.activity,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.textPrimary,
+    return Selector<
+      AppUiPreferencesNotifier,
+      (bool, Map<String, String>, String)
+    >(
+      selector: (_, AppUiPreferencesNotifier prefs) =>
+          (prefs.hideBalances, prefs.contacts, prefs.selectedExplorer),
+      builder:
+          (
+            BuildContext context,
+            (bool, Map<String, String>, String) uiSlice,
+            _,
+          ) {
+            final bool hideBalances = uiSlice.$1;
+            final Map<String, String> contacts = uiSlice.$2;
+            final String selectedExplorer = uiSlice.$3;
+
+            return RefreshIndicator(
+              color: tokens.znnGreen,
+              onRefresh: widget.onRefreshRequested,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: SyriusCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    context.l10n.activity,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: tokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 180,
+                                  ),
+                                  child: SyriusPillButton(
+                                    key: const Key(
+                                      'mobile_activity_address_scope_button',
+                                    ),
+                                    label: _addressScopeLabel(context),
+                                    compact: true,
+                                    trailingIcon:
+                                        Icons.keyboard_arrow_down_rounded,
+                                    onPressed: () => unawaited(
+                                      _openAddressScopeSheet(context),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 180),
-                          child: SyriusPillButton(
-                            key: const Key(
-                              'mobile_activity_address_scope_button',
-                            ),
-                            label: _addressScopeLabel(context),
-                            compact: true,
-                            trailingIcon: Icons.keyboard_arrow_down_rounded,
-                            onPressed: () => _toggleAddressScope(context),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Center(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: SyriusSegmentedControl<_MobileActivityFilter>(
-                          key: const Key('mobile_activity_filter_control'),
-                          compact: true,
-                          selected: _filter,
-                          onChanged: (_MobileActivityFilter next) {
-                            setState(() => _filter = next);
-                          },
-                          options: <SyriusSegmentOption<_MobileActivityFilter>>[
-                            SyriusSegmentOption<_MobileActivityFilter>(
-                              value: _MobileActivityFilter.all,
-                              label: context.l10n.all,
-                            ),
-                            SyriusSegmentOption<_MobileActivityFilter>(
-                              value: _MobileActivityFilter.received,
-                              label: context.l10n.received,
-                            ),
-                            SyriusSegmentOption<_MobileActivityFilter>(
-                              value: _MobileActivityFilter.sent,
-                              label: context.l10n.sent,
-                            ),
-                            SyriusSegmentOption<_MobileActivityFilter>(
-                              value: _MobileActivityFilter.pending,
-                              label: context.l10n.pending,
+                            const SizedBox(height: 10),
+                            Center(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: SyriusSegmentedControl<
+                                  _MobileActivityFilter
+                                >(
+                                  key: const Key(
+                                    'mobile_activity_filter_control',
+                                  ),
+                                  compact: true,
+                                  selected: _filter,
+                                  onChanged: (_MobileActivityFilter next) {
+                                    setState(() => _filter = next);
+                                  },
+                                  options:
+                                      <
+                                        SyriusSegmentOption<
+                                          _MobileActivityFilter
+                                        >
+                                      >[
+                                        SyriusSegmentOption<
+                                          _MobileActivityFilter
+                                        >(
+                                          value: _MobileActivityFilter.all,
+                                          label: context.l10n.all,
+                                        ),
+                                        SyriusSegmentOption<
+                                          _MobileActivityFilter
+                                        >(
+                                          value: _MobileActivityFilter.received,
+                                          label: context.l10n.received,
+                                        ),
+                                        SyriusSegmentOption<
+                                          _MobileActivityFilter
+                                        >(
+                                          value: _MobileActivityFilter.sent,
+                                          label: context.l10n.sent,
+                                        ),
+                                        SyriusSegmentOption<
+                                          _MobileActivityFilter
+                                        >(
+                                          value: _MobileActivityFilter.pending,
+                                          label: context.l10n.pending,
+                                        ),
+                                      ],
+                                ),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                  ],
+                      const SyriusDivider(),
+                      Expanded(
+                        child: _filter == _MobileActivityFilter.pending
+                            ? _buildPendingList(
+                                context,
+                                tokens,
+                                hideBalances: hideBalances,
+                                contacts: contacts,
+                                selectedExplorer: selectedExplorer,
+                              )
+                            : _buildLatestList(
+                                context,
+                                tokens,
+                                hideBalances: hideBalances,
+                                contacts: contacts,
+                                selectedExplorer: selectedExplorer,
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              const SyriusDivider(),
-              Expanded(
-                child: _filter == _MobileActivityFilter.pending
-                    ? _buildPendingList(context, tokens, uiPrefs)
-                    : _buildLatestList(context, tokens, uiPrefs),
-              ),
-            ],
-          ),
-        ),
-      ),
+            );
+          },
     );
   }
 
   Widget _buildPendingList(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
+    SyriusThemeTokens tokens, {
+    required bool hideBalances,
+    required Map<String, String> contacts,
+    required String selectedExplorer,
+  }) {
     return BlocBuilder<
       PendingTransactionsBloc,
       InfiniteListState<AccountBlock>
@@ -674,9 +1195,11 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
               return _buildTxRow(
                 context,
                 tokens,
-                uiPrefs,
                 items[index],
                 isPending: true,
+                hideBalances: hideBalances,
+                contacts: contacts,
+                selectedExplorer: selectedExplorer,
               );
             },
           ),
@@ -687,9 +1210,11 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
 
   Widget _buildLatestList(
     BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
+    SyriusThemeTokens tokens, {
+    required bool hideBalances,
+    required Map<String, String> contacts,
+    required String selectedExplorer,
+  }) {
     return BlocBuilder<LatestTransactionsBloc, InfiniteListState<AccountBlock>>(
       builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
         final List<AccountBlock> allBlocks =
@@ -775,9 +1300,11 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
               return _buildTxRow(
                 context,
                 tokens,
-                uiPrefs,
                 filtered[index],
                 isPending: false,
+                hideBalances: hideBalances,
+                contacts: contacts,
+                selectedExplorer: selectedExplorer,
               );
             },
           ),
@@ -789,9 +1316,11 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   Widget _buildTxRow(
     BuildContext context,
     SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
     AccountBlock txBlock, {
     required bool isPending,
+    required bool hideBalances,
+    required Map<String, String> contacts,
+    required String selectedExplorer,
   }) {
     final bool isReceive =
         isPending || BlockUtils.isReceiveBlock(txBlock.blockType);
@@ -799,27 +1328,49 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         (!isPending && isReceive && txBlock.pairedAccountBlock != null)
         ? txBlock.pairedAccountBlock!
         : txBlock;
+    final _MobileActivityMeta meta = _classifyActivity(
+      context.l10n,
+      tokens,
+      info: info,
+      isReceive: isReceive,
+      isPending: isPending,
+    );
     final String symbol = info.token?.symbol ?? kZnnCoin.symbol;
     final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
     final Address counterparty = isReceive ? info.address : info.toAddress;
     final String cpString = counterparty.toString();
-    final String label =
-        uiPrefs.contactLabelFor(cpString) ??
+    final String fallbackLabel =
+        contacts[cpString] ??
         kAddressLabelMap[cpString] ??
         _shorten(cpString);
+    final String primarySubtitle = meta.subtitle ?? fallbackLabel;
+    final int tsMs = info.confirmationTimestampMs > 0
+        ? info.confirmationTimestampMs
+        : txBlock.confirmationTimestampMs;
+    final String timeAgo = (!isPending && tsMs > 0)
+        ? formatMobileRelativeAge(context, tsMs)
+        : '';
+    final String subtitleText = timeAgo.isNotEmpty
+        ? '$primarySubtitle · $timeAgo'
+        : primarySubtitle;
     final String sign = info.amount == BigInt.zero
         ? ''
         : (isReceive ? '+ ' : '- ');
     final String formatted = _formatAmount(
       info.amount,
       decimals,
-      hidden: uiPrefs.hideBalances,
+      hidden: hideBalances,
     );
     final String amountText = '$sign$formatted $symbol';
 
     return InkWell(
       onTap: () => unawaited(
-        _showTransactionDetails(context, txBlock, isPending: isPending),
+        _showTransactionDetails(
+          context,
+          txBlock,
+          isPending: isPending,
+          selectedExplorer: selectedExplorer,
+        ),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -831,22 +1382,12 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
               decoration: BoxDecoration(
                 color: isPending
                     ? tokens.infoSurface
-                    : (isReceive
+                    : (meta.tintLabel
                           ? tokens.successSurface
                           : tokens.surfaceElevated),
                 borderRadius: BorderRadius.circular(999),
               ),
-              child: Icon(
-                isReceive
-                    ? Icons.arrow_downward_rounded
-                    : Icons.arrow_upward_rounded,
-                size: 16,
-                color: isPending
-                    ? tokens.infoForeground
-                    : (isReceive
-                          ? tokens.successForeground
-                          : tokens.textSecondary),
-              ),
+              child: Icon(meta.icon, size: 16, color: meta.color),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -854,22 +1395,20 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    isPending
-                        ? context.l10n.pending
-                        : (isReceive
-                              ? context.l10n.received
-                              : context.l10n.sent),
+                    meta.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
-                      color: tokens.textPrimary,
+                      color: meta.tintLabel && !isPending
+                          ? tokens.znnInk
+                          : tokens.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    label,
+                    subtitleText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: tokens.monoStyle(

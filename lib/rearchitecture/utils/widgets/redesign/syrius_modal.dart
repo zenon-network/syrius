@@ -42,19 +42,27 @@ Future<T?> showSyriusBlurredDialog<T>({
           Animation<double> animation,
           Animation<double> secondaryAnimation,
         ) {
+          final bool isCompactViewport =
+              MediaQuery.sizeOf(dialogContext).width < 560;
+          final EdgeInsetsGeometry effectivePadding =
+              padding == EdgeInsets.zero && isCompactViewport
+              ? const EdgeInsets.symmetric(horizontal: 16, vertical: 16)
+              : padding;
           return _SyriusBlurredDialogScope(
-            child: Padding(
-              padding: padding,
-              child: Align(
-                alignment: alignment,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: maxWidth,
-                    maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: builder(dialogContext),
+            child: SafeArea(
+              child: Padding(
+                padding: effectivePadding,
+                child: Align(
+                  alignment: alignment,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: maxWidth,
+                      maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: builder(dialogContext),
+                    ),
                   ),
                 ),
               ),
