@@ -130,6 +130,7 @@ jobs:
             export PATH="${JAVA_HOME}/bin:${PATH}"
           fi
           KEYSTORE="${RUNNER_TEMP}/ci-validation.jks"
+          trap 'rm -f "${KEYSTORE}"' EXIT
           keytool -genkeypair -v \
             -keystore "${KEYSTORE}" \
             -storepass ci-validation-only \
@@ -143,13 +144,21 @@ jobs:
           export SYRIUS_ANDROID_KEYSTORE_PASSWORD="ci-validation-only"
           export SYRIUS_ANDROID_KEY_ALIAS="syrius-ci"
           export SYRIUS_ANDROID_KEY_PASSWORD="ci-validation-only"
-          flutter build apk --release --dart-define-from-file=.dart_tool/git_metadata.json
-          rm -f "${KEYSTORE}"
+          for attempt in 1 2; do
+            if flutter build apk --release --dart-define-from-file=.dart_tool/git_metadata.json; then
+              break
+            fi
+            if [[ "${attempt}" -eq 2 ]]; then
+              exit 1
+            fi
+            echo "Android APK build failed on attempt ${attempt}; retrying in 20s..."
+            sleep 20
+          done
 
   build-ios:
     name: Build iOS Release (No Codesign)
     if: github.event_name != 'pull_request' || github.base_ref == 'develop'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
 
     steps:
