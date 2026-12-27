@@ -1,3 +1,6 @@
+import com.android.build.api.dsl.LibraryExtension
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
+
 allprojects {
     repositories {
         google()
@@ -29,6 +32,20 @@ rootProject.layout.buildDirectory.value(newBuildDir)
 subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
+}
+// Ensure legacy Android library plugins (e.g. clipboard_watcher, which pins
+// compileSdk 33) compile against at least API 36 so checkReleaseAarMetadata
+// passes with modern AndroidX transitive dependencies.
+subprojects {
+    pluginManager.withPlugin("com.android.library") {
+        val androidComponents =
+            extensions.getByType(LibraryAndroidComponentsExtension::class.java)
+        androidComponents.finalizeDsl { extension: LibraryExtension ->
+            if ((extension.compileSdk ?: 0) < 36) {
+                extension.compileSdk = 36
+            }
+        }
+    }
 }
 subprojects {
     project.evaluationDependsOn(":app")

@@ -7,6 +7,10 @@
 -keep class io.flutter.plugins.** { *; }
 -keep class network.zenon.syrius.mobile.** { *; }
 
+# Flutter's Play Store deferred-components embedding optionally references Play
+# Core classes that are not bundled when deferred components are unused.
+-dontwarn com.google.android.play.core.**
+
 # Keep native methods (JNI / Dart FFI bridges)
 -keepclasseswithmembernames class * {
     native <methods>;
