@@ -411,6 +411,10 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       return;
     }
     final bool previousEnabled = _autoEraseEnabled;
+    final double previousLimit = _autoEraseLimit;
+    final Object? previousStoredLimit = sharedPrefsService?.get(
+      kAutoEraseNumAttemptsKey,
+    );
     final double threshold = _autoEraseLimit > 0
         ? _autoEraseLimit
         : kAutoEraseNumAttemptsDefault;
@@ -418,25 +422,39 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       _autoEraseEnabled = enabled;
       _autoEraseBusy = true;
     });
+    bool limitWritten = false;
     try {
       // Match desktop SettingsSecurityBloc persistence semantics: never write 0
       // to kAutoEraseNumAttemptsKey so older releases cannot interpret Off as
       // an immediate-erase threshold on downgrade.
-      final dynamic storedLimit = sharedPrefsService?.get(
-        kAutoEraseNumAttemptsKey,
-      );
       if (enabled ||
-          storedLimit is! num ||
-          storedLimit.toDouble() != threshold) {
+          previousStoredLimit is! num ||
+          previousStoredLimit.toDouble() != threshold) {
         await sharedPrefsService?.put(kAutoEraseNumAttemptsKey, threshold);
+        limitWritten = true;
       }
       await sharedPrefsService?.put(kAutoEraseEnabledKey, enabled);
       kAutoEraseWalletLimit = threshold;
       kAutoEraseWalletEnabled = enabled;
       _autoEraseLimit = threshold;
     } on Object catch (error) {
+      double resolvedLimit = previousLimit;
+      if (limitWritten && sharedPrefsService != null) {
+        try {
+          await sharedPrefsService!.put(
+            kAutoEraseNumAttemptsKey,
+            previousStoredLimit,
+          );
+        } on Object {
+          resolvedLimit = threshold;
+          kAutoEraseWalletLimit = threshold;
+        }
+      }
       if (mounted) {
-        setState(() => _autoEraseEnabled = previousEnabled);
+        setState(() {
+          _autoEraseEnabled = previousEnabled;
+          _autoEraseLimit = resolvedLimit;
+        });
         unawaited(
           NotificationUtils.sendNotificationError(
             error,
@@ -457,22 +475,40 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     }
     final bool previousEnabled = _autoEraseEnabled;
     final double previousLimit = _autoEraseLimit;
+    final Object? previousStoredLimit = sharedPrefsService?.get(
+      kAutoEraseNumAttemptsKey,
+    );
     final double nextLimit = attempts.toDouble();
     setState(() {
       _autoEraseEnabled = true;
       _autoEraseLimit = nextLimit;
       _autoEraseBusy = true;
     });
+    bool limitWritten = false;
     try {
       await sharedPrefsService?.put(kAutoEraseNumAttemptsKey, nextLimit);
+      limitWritten = true;
       await sharedPrefsService?.put(kAutoEraseEnabledKey, true);
       kAutoEraseWalletLimit = nextLimit;
       kAutoEraseWalletEnabled = true;
     } on Object catch (error) {
+      double resolvedLimit = previousLimit;
+      if (limitWritten && sharedPrefsService != null) {
+        try {
+          await sharedPrefsService!.put(
+            kAutoEraseNumAttemptsKey,
+            previousStoredLimit,
+          );
+        } on Object {
+          // Rollback failed; keep globals and UI aligned with persisted limit.
+          resolvedLimit = nextLimit;
+          kAutoEraseWalletLimit = nextLimit;
+        }
+      }
       if (mounted) {
         setState(() {
           _autoEraseEnabled = previousEnabled;
-          _autoEraseLimit = previousLimit;
+          _autoEraseLimit = resolvedLimit;
         });
         unawaited(
           NotificationUtils.sendNotificationError(
@@ -2873,11 +2909,21 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
   );
   String? _errorText;
   bool _saving = false;
+  String? _movedFilePath;
+  WalletRenameMetadataSnapshot? _pendingMetadataSnapshot;
 
   @override
   void dispose() {
     _ctrl.dispose();
     super.dispose();
+  }
+
+  bool _isSameFile(String pathA, String pathB) {
+    try {
+      return FileSystemEntity.identicalSync(pathA, pathB);
+    } on FileSystemException {
+      return false;
+    }
   }
 
   Future<void> _submit() async {
@@ -2890,38 +2936,134 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
       setState(() => _errorText = context.l10n.walletNameInvalidCharacters);
       return;
     }
+    if (_saving) {
+      return;
+    }
     final String oldPath = widget._entry.path;
-    final String targetPath = p.join(p.dirname(oldPath), trimmed);
-    if (p.normalize(targetPath) == p.normalize(oldPath)) {
+    final String currentFilePath = _movedFilePath ?? oldPath;
+    final String dir = p.dirname(oldPath);
+    final String targetPath = p.join(dir, trimmed);
+    if (p.normalize(targetPath) == p.normalize(oldPath) &&
+        _movedFilePath == null &&
+        _pendingMetadataSnapshot == null) {
       Navigator.of(context).pop(false);
       return;
     }
-    if (FileSystemEntity.typeSync(targetPath) !=
-        FileSystemEntityType.notFound) {
-      setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+    final bool needsFileMove =
+        p.normalize(currentFilePath) != p.normalize(targetPath);
+    if (needsFileMove) {
+      final bool targetExists =
+          FileSystemEntity.typeSync(targetPath) !=
+          FileSystemEntityType.notFound;
+      if (targetExists && !_isSameFile(currentFilePath, targetPath)) {
+        setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+        return;
+      }
+      final Directory walletDir = Directory(dir);
+      if (walletDir.existsSync()) {
+        final String targetLower = trimmed.toLowerCase();
+        try {
+          await for (final FileSystemEntity entity in walletDir.list()) {
+            if (p.basename(entity.path).toLowerCase() == targetLower &&
+                !_isSameFile(currentFilePath, entity.path)) {
+              if (mounted) {
+                setState(
+                  () => _errorText = context.l10n.walletNameAlreadyExists,
+                );
+              }
+              return;
+            }
+          }
+        } on FileSystemException {
+          // Proceed to rename if directory listing fails.
+        }
+      }
+    }
+    if (!mounted) {
       return;
     }
     setState(() {
       _saving = true;
       _errorText = null;
     });
-    final WalletRenameMetadataSnapshot snap =
-        WalletUtils.snapshotRenameMetadata(oldPath);
+    // Capture the original metadata snapshot before moving the keystore or
+    // mutating preferences, and retain it across retries until either
+    // migration completes or full metadata + file rollback succeeds.
+    _pendingMetadataSnapshot ??= WalletUtils.snapshotRenameMetadata(oldPath);
+    final String? previousMovedPath = _movedFilePath;
+    bool movedInThisAttempt = false;
+    bool metadataRollbackComplete = true;
     try {
-      await File(oldPath).rename(targetPath);
+      if (needsFileMove) {
+        await File(currentFilePath).rename(targetPath);
+        _movedFilePath = targetPath;
+        movedInThisAttempt = true;
+      }
       await WalletUtils.migrateFailedUnlockAttemptsOnRename(
         oldPath,
         targetPath,
-        snapshot: snap,
+        snapshot: _pendingMetadataSnapshot,
+        onRollbackCompleted: ({required bool rollbackComplete}) {
+          metadataRollbackComplete = rollbackComplete;
+        },
       );
+      if (previousMovedPath != null &&
+          p.normalize(previousMovedPath) != p.normalize(targetPath) &&
+          p.normalize(previousMovedPath) != p.normalize(oldPath)) {
+        try {
+          await WalletUtils.clearFailedUnlockAttemptsForWallet(
+            previousMovedPath,
+          );
+        } on Object {
+          // Best-effort cleanup of intermediate target metadata.
+        }
+      }
+      _movedFilePath = null;
+      _pendingMetadataSnapshot = null;
       if (mounted) {
         Navigator.of(context).pop(true);
       }
     } on Object catch (e) {
+      String errorMessage = e.toString();
+      bool fileRollbackComplete = !movedInThisAttempt;
+      if (movedInThisAttempt && metadataRollbackComplete) {
+        // Use no-replace semantics for rollback: never overwrite a keystore
+        // that appeared at currentFilePath while preference writes were
+        // pending.
+        final bool rollbackPathOccupied =
+            FileSystemEntity.typeSync(currentFilePath, followLinks: false) !=
+                FileSystemEntityType.notFound &&
+            !_isSameFile(targetPath, currentFilePath);
+        if (rollbackPathOccupied) {
+          fileRollbackComplete = false;
+          if (mounted) {
+            errorMessage =
+                '${context.l10n.walletNameAlreadyExists} ($errorMessage)';
+          }
+        } else {
+          try {
+            await File(targetPath).rename(currentFilePath);
+            fileRollbackComplete = true;
+            _movedFilePath =
+                p.normalize(currentFilePath) == p.normalize(oldPath)
+                ? null
+                : currentFilePath;
+          } on Object {
+            fileRollbackComplete = false;
+            // Leave _movedFilePath at targetPath so a retry resumes metadata
+            // migration without failing on the missing source file.
+          }
+        }
+      }
+      if (metadataRollbackComplete &&
+          fileRollbackComplete &&
+          _movedFilePath == null) {
+        _pendingMetadataSnapshot = null;
+      }
       if (mounted) {
         setState(() {
           _saving = false;
-          _errorText = e.toString();
+          _errorText = errorMessage;
         });
       }
     }

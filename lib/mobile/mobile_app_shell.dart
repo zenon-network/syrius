@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
@@ -33,6 +34,7 @@ class MobileAppShell extends StatefulWidget {
     required this.onLockPressed,
     required this.onRefreshRequested,
     required this.onChangeAutoLockTime,
+    this.onScopedRefreshRequested,
     this.initialTabIndex = 0,
     this.mobileAuthService,
     this.mobilePrivacyScreenService,
@@ -55,6 +57,11 @@ class MobileAppShell extends StatefulWidget {
 
   /// Invoked on pull-to-refresh inside wallet & activity tabs.
   final Future<void> Function() onRefreshRequested;
+
+  /// Optional address-scoped pull-to-refresh callback used by Activity when
+  /// filtered to a non-default wallet address.
+  final Future<void> Function(String? activityAddressOverride)?
+  onScopedRefreshRequested;
 
   /// Invoked after updating the auto-lock interval in Settings.
   final Future<void> Function() onChangeAutoLockTime;
@@ -105,7 +112,12 @@ class _MobileAppShellState extends State<MobileAppShell>
   late final Set<int> _mountedTabs = <int>{_currentIndex};
   late WalletNetwork _activeNetwork = widget.network;
   MobileEarnSection _earnSection = MobileEarnSection.staking;
+  int _earnSectionRequestNonce = 0;
   WalletBackupStatusCubit? _ownedBackupStatusCubit;
+  UncollectedPillarRewardsBloc? _ownedUncollectedPillarRewardsBloc;
+  UncollectedSentinelRewardsBloc? _ownedUncollectedSentinelRewardsBloc;
+  UncollectedStakingRewardsBloc? _ownedUncollectedStakingRewardsBloc;
+  String? _lastUncollectedRewardsAddress;
   int _lastReadNotificationRevision = 0;
   bool _notificationsSheetOpen = false;
   late MobilePrivacyScreenService _privacyScreenService =
@@ -171,6 +183,9 @@ class _MobileAppShellState extends State<MobileAppShell>
     WidgetsBinding.instance.removeObserver(this);
     kLastWalletConnectUriNotifier.removeListener(_onIncomingWalletConnectUri);
     unawaited(_ownedBackupStatusCubit?.close());
+    unawaited(_ownedUncollectedPillarRewardsBloc?.close());
+    unawaited(_ownedUncollectedSentinelRewardsBloc?.close());
+    unawaited(_ownedUncollectedStakingRewardsBloc?.close());
     super.dispose();
   }
 
@@ -179,6 +194,72 @@ class _MobileAppShellState extends State<MobileAppShell>
       return context.read<T>();
     } on Object {
       return null;
+    }
+  }
+
+  T? _tryReadAncestorOrSl<T extends Object>(BuildContext context) {
+    final T? ancestor = _tryReadBloc<T>(context);
+    if (ancestor != null) {
+      return ancestor;
+    }
+    return sl.isRegistered<T>() ? sl<T>() : null;
+  }
+
+  void _ensureUncollectedRewardBlocs(BuildContext context) {
+    final Zenon? sdk = zenon;
+    if (sdk == null) {
+      return;
+    }
+    if (_ownedUncollectedPillarRewardsBloc == null &&
+        _tryReadAncestorOrSl<UncollectedPillarRewardsBloc>(context) == null) {
+      _ownedUncollectedPillarRewardsBloc = UncollectedPillarRewardsBloc(
+        zenon: sdk,
+      );
+    }
+    if (_ownedUncollectedSentinelRewardsBloc == null &&
+        _tryReadAncestorOrSl<UncollectedSentinelRewardsBloc>(context) == null) {
+      _ownedUncollectedSentinelRewardsBloc = UncollectedSentinelRewardsBloc(
+        zenon: sdk,
+      );
+    }
+    if (_ownedUncollectedStakingRewardsBloc == null &&
+        _tryReadAncestorOrSl<UncollectedStakingRewardsBloc>(context) == null) {
+      _ownedUncollectedStakingRewardsBloc = UncollectedStakingRewardsBloc(
+        zenon: sdk,
+      );
+    }
+  }
+
+  void _fetchUncollectedRewardsForAddress(
+    BuildContext context,
+    String? addressString,
+  ) {
+    if (addressString == null || addressString.isEmpty) {
+      return;
+    }
+    final Address address;
+    try {
+      address = Address.parse(addressString);
+    } on Object {
+      return;
+    }
+    final UncollectedPillarRewardsBloc? pillarBloc =
+        _ownedUncollectedPillarRewardsBloc ??
+        _tryReadAncestorOrSl<UncollectedPillarRewardsBloc>(context);
+    final UncollectedSentinelRewardsBloc? sentinelBloc =
+        _ownedUncollectedSentinelRewardsBloc ??
+        _tryReadAncestorOrSl<UncollectedSentinelRewardsBloc>(context);
+    final UncollectedStakingRewardsBloc? stakeBloc =
+        _ownedUncollectedStakingRewardsBloc ??
+        _tryReadAncestorOrSl<UncollectedStakingRewardsBloc>(context);
+    if (pillarBloc != null && !pillarBloc.isClosed) {
+      pillarBloc.add(FetchRequestData(address: address));
+    }
+    if (sentinelBloc != null && !sentinelBloc.isClosed) {
+      sentinelBloc.add(FetchRequestData(address: address));
+    }
+    if (stakeBloc != null && !stakeBloc.isClosed) {
+      stakeBloc.add(FetchRequestData(address: address));
     }
   }
 
@@ -240,9 +321,18 @@ class _MobileAppShellState extends State<MobileAppShell>
     }
   }
 
-  Future<void> _handleRefreshRequested() async {
+  Future<void> _handleRefreshRequested({
+    String? activityAddressOverride,
+  }) async {
     _backupStatusCubit.refresh();
-    await widget.onRefreshRequested();
+    if (mounted) {
+      _fetchUncollectedRewardsForAddress(context, kSelectedAddress);
+    }
+    if (widget.onScopedRefreshRequested != null) {
+      await widget.onScopedRefreshRequested!(activityAddressOverride);
+    } else {
+      await widget.onRefreshRequested();
+    }
   }
 
   WalletBackupSecurityHooks _resolveBackupSecurityHooks() {
@@ -388,6 +478,7 @@ class _MobileAppShellState extends State<MobileAppShell>
       _currentIndex = index;
       if (earnSection != null) {
         _earnSection = earnSection;
+        _earnSectionRequestNonce += 1;
       }
     });
   }
@@ -435,9 +526,38 @@ class _MobileAppShellState extends State<MobileAppShell>
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    try {
+      context.watch<SelectedAddressNotifier>();
+    } on ProviderNotFoundException {
+      // Optional in isolated widget tests.
+    }
+    _ensureUncollectedRewardBlocs(context);
+    final String? activeAddress = kSelectedAddress;
+    if (activeAddress != null &&
+        activeAddress.isNotEmpty &&
+        activeAddress != _lastUncollectedRewardsAddress) {
+      _lastUncollectedRewardsAddress = activeAddress;
+      _fetchUncollectedRewardsForAddress(context, activeAddress);
+    }
 
-    return BlocProvider<WalletBackupStatusCubit>.value(
-      value: _backupStatusCubit,
+    final List<SingleChildWidget> shellProviders = <SingleChildWidget>[
+      BlocProvider<WalletBackupStatusCubit>.value(value: _backupStatusCubit),
+      if (_ownedUncollectedPillarRewardsBloc != null)
+        BlocProvider<UncollectedPillarRewardsBloc>.value(
+          value: _ownedUncollectedPillarRewardsBloc!,
+        ),
+      if (_ownedUncollectedSentinelRewardsBloc != null)
+        BlocProvider<UncollectedSentinelRewardsBloc>.value(
+          value: _ownedUncollectedSentinelRewardsBloc!,
+        ),
+      if (_ownedUncollectedStakingRewardsBloc != null)
+        BlocProvider<UncollectedStakingRewardsBloc>.value(
+          value: _ownedUncollectedStakingRewardsBloc!,
+        ),
+    ];
+
+    return MultiBlocProvider(
+      providers: shellProviders,
       child: Scaffold(
         backgroundColor: tokens.shellBackground,
         body: SafeArea(
@@ -476,6 +596,10 @@ class _MobileAppShellState extends State<MobileAppShell>
                         MobileActivityTab(
                           network: _activeNetwork,
                           onRefreshRequested: _handleRefreshRequested,
+                          onScopedRefreshRequested: (String? scopedAddress) =>
+                              _handleRefreshRequested(
+                                activityAddressOverride: scopedAddress,
+                              ),
                         )
                       else
                         const SizedBox.shrink(),
@@ -483,6 +607,7 @@ class _MobileAppShellState extends State<MobileAppShell>
                         MobileEarnTab(
                           network: _activeNetwork,
                           initialSection: _earnSection,
+                          sectionRequestNonce: _earnSectionRequestNonce,
                         )
                       else
                         const SizedBox.shrink(),

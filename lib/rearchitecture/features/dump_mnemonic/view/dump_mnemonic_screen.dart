@@ -276,6 +276,10 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     if (!mounted ||
         generation != _revealGeneration ||
         !identical(_activeSecureCaptureOwner, captureOwner)) {
+      if (identical(_activeSecureCaptureOwner, captureOwner)) {
+        _activeSecureCaptureOwner = null;
+        _secureCaptureActive = false;
+      }
       if (protected) {
         unawaited(
           _privacyScreenService.releaseSecureCaptureProtection(captureOwner),
@@ -317,7 +321,13 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     if (_secureCaptureActive || owner != null) {
       _secureCaptureActive = false;
       if (owner != null) {
+<<<<<<< HEAD
         unawaited(_privacyScreenService.releaseSecureCaptureProtection(owner));
+=======
+        unawaited(
+          _privacyScreenService.releaseSecureCaptureProtection(owner),
+        );
+>>>>>>> 80b9d7beb (fix(mobile): address CodeRabbit review feedback on v1 parity and safety)
       }
     }
   }

@@ -38,6 +38,8 @@ class _MockStakeApi extends Mock implements StakeApi {}
 
 class _MockPillarApi extends Mock implements PillarApi {}
 
+class _MockSentinelApi extends Mock implements SentinelApi {}
+
 class _MockPlasmaApi extends Mock implements PlasmaApi {}
 
 class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
@@ -197,6 +199,7 @@ void main() {
   late _MockEmbeddedApi mockEmbeddedApi;
   late _MockStakeApi mockStakeApi;
   late _MockPillarApi mockPillarApi;
+  late _MockSentinelApi mockSentinelApi;
   late _MockPlasmaApi mockPlasmaApi;
   late _MockWeb3WalletService mockWeb3WalletService;
   late StreamController<bool> wsRestartController;
@@ -251,6 +254,7 @@ void main() {
     mockEmbeddedApi = _MockEmbeddedApi();
     mockStakeApi = _MockStakeApi();
     mockPillarApi = _MockPillarApi();
+    mockSentinelApi = _MockSentinelApi();
     mockPlasmaApi = _MockPlasmaApi();
     mockWeb3WalletService = _MockWeb3WalletService();
 
@@ -263,7 +267,15 @@ void main() {
     when(() => mockZenon.embedded).thenReturn(mockEmbeddedApi);
     when(() => mockEmbeddedApi.stake).thenReturn(mockStakeApi);
     when(() => mockEmbeddedApi.pillar).thenReturn(mockPillarApi);
+    when(() => mockEmbeddedApi.sentinel).thenReturn(mockSentinelApi);
     when(() => mockEmbeddedApi.plasma).thenReturn(mockPlasmaApi);
+    when(() => mockSentinelApi.getUncollectedReward(any())).thenAnswer(
+      (_) async => UncollectedReward.fromJson(const <String, dynamic>{
+        'address': primaryAddress,
+        'znnAmount': '0',
+        'qsrAmount': '0',
+      }),
+    );
 
     when(() => mockLedgerApi.getAccountInfoByAddress(any())).thenAnswer((
       Invocation inv,

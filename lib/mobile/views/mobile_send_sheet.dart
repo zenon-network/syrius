@@ -163,6 +163,9 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   void _onUiPrefsChanged() {
     _lookalikeCache.clear();
     _syncFiatPolling();
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   void _syncFiatPolling() {

@@ -41,6 +41,7 @@ class MobileActivityTab extends StatefulWidget {
   const MobileActivityTab({
     required this.network,
     required this.onRefreshRequested,
+    this.onScopedRefreshRequested,
     super.key,
   });
 
@@ -49,6 +50,11 @@ class MobileActivityTab extends StatefulWidget {
 
   /// Invoked on pull-to-refresh.
   final Future<void> Function() onRefreshRequested;
+
+  /// Optional address-scoped pull-to-refresh callback invoked with the
+  /// currently scoped Activity address (or `null` when using the default/all
+  /// addresses scope).
+  final Future<void> Function(String? scopedAddress)? onScopedRefreshRequested;
 
   @override
   State<MobileActivityTab> createState() => _MobileActivityTabState();
@@ -981,6 +987,40 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     );
   }
 
+  Future<void> _handleRefresh(BuildContext context) async {
+    final String? scoped =
+        (!_allAddresses &&
+            _scopedAddress != null &&
+            _scopedAddress!.isNotEmpty)
+        ? _scopedAddress
+        : null;
+    if (widget.onScopedRefreshRequested != null) {
+      await widget.onScopedRefreshRequested!(scoped);
+      return;
+    }
+    await widget.onRefreshRequested();
+    if (!mounted || !context.mounted || scoped == null) {
+      return;
+    }
+    _lastRequestedLatestData = null;
+    _lastRequestedPendingData = null;
+    final Address parsed = Address.parse(scoped);
+    try {
+      context.read<LatestTransactionsBloc>().add(
+        InfiniteListRefreshRequested(address: parsed),
+      );
+    } on Object {
+      // Optional in isolated widget tests.
+    }
+    try {
+      context.read<PendingTransactionsBloc>().add(
+        InfiniteListRefreshRequested(address: parsed),
+      );
+    } on Object {
+      // Optional in isolated widget tests.
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
@@ -1004,7 +1044,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
 
             return RefreshIndicator(
               color: tokens.znnGreen,
-              onRefresh: widget.onRefreshRequested,
+              onRefresh: () => _handleRefresh(context),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                 child: SyriusCard(

@@ -489,7 +489,8 @@ final class DefaultMobileAuthService implements MobileAuthService {
     if (!_caps.supportsBiometricUnlock) {
       return false;
     }
-    final bool? enrollmentHint = _readEnrollmentHint();
+    final String targetWalletPath = _walletPathProvider() ?? '';
+    final bool? enrollmentHint = _readEnrollmentHint(targetWalletPath);
     if (enrollmentHint == false) {
       return false;
     }
@@ -504,10 +505,10 @@ final class DefaultMobileAuthService implements MobileAuthService {
       return enrollmentHint == true;
     }
     try {
-      final String scopedKey = _resolvedStorageKey();
+      final String scopedKey = _resolvedStorageKey(targetWalletPath);
       final bool exists = await _credentialStore.containsKey(key: scopedKey);
       if (!exists && enrollmentHint == true) {
-        await _writeEnrollmentHint(false);
+        await _writeEnrollmentHint(false, targetWalletPath);
       }
       return exists;
     } on PlatformException catch (error, stackTrace) {
@@ -518,7 +519,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
         stackTrace,
       );
       if (_isCredentialInvalidatedError(error)) {
-        await _clearStoredCredentialBestEffort();
+        await _clearStoredCredentialBestEffort(walletPath: targetWalletPath);
       }
       return false;
     } on Object catch (error, stackTrace) {
@@ -537,6 +538,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
     required String password,
     required String localizedReason,
   }) async {
+    final String targetWalletPath = _walletPathProvider() ?? '';
     if (password.isEmpty || !await isBiometricAvailable()) {
       return false;
     }
@@ -551,12 +553,12 @@ final class DefaultMobileAuthService implements MobileAuthService {
           return false;
         }
       }
-      final String scopedKey = _resolvedStorageKey();
-      final bool? previousHint = _readEnrollmentHint();
+      final String scopedKey = _resolvedStorageKey(targetWalletPath);
+      final bool? previousHint = _readEnrollmentHint(targetWalletPath);
       // Persist the enrollment hint before writing to secure storage so no
       // crash or prefs write failure can ever leave an un-hinted Android
       // KeyStore credential behind.
-      final bool hintSaved = await _writeEnrollmentHint(true);
+      final bool hintSaved = await _writeEnrollmentHint(true, targetWalletPath);
       if (!hintSaved) {
         return false;
       }
@@ -564,7 +566,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
         await _credentialStore.write(key: scopedKey, value: password);
       } on Object {
         if (previousHint != true) {
-          await _writeEnrollmentHint(false);
+          await _writeEnrollmentHint(false, targetWalletPath);
         }
         rethrow;
       }
@@ -596,25 +598,24 @@ final class DefaultMobileAuthService implements MobileAuthService {
     if (!_caps.supportsBiometricUnlock) {
       return;
     }
+    final String targetWalletPath = walletPath ?? (_walletPathProvider() ?? '');
     final OsBiometricCredentialStore? osStore = _osBiometricStore;
     if (osStore != null &&
         osStore.promptsOsBiometricOnContainsKey &&
         _activePrefs() != null) {
-      final bool? scopedHint = _readEnrollmentHint(walletPath);
+      final bool? scopedHint = _readEnrollmentHint(targetWalletPath);
       final bool? legacyHint = _readEnrollmentHint('');
       // Avoid waking cold Android KeyStore BiometricPrompt when no enrollment
       // has ever been persisted (`enableBiometricUnlock` enforces writing
       // `true` before returning success, rolling back storage if persistence
       // fails).
       if (scopedHint != true && legacyHint != true) {
-        await _writeEnrollmentHint(false, walletPath);
+        await _writeEnrollmentHint(false, targetWalletPath);
         return;
       }
     }
-    final Set<String> keysToDelete = <String>{
-      _resolvedStorageKey(walletPath),
-      _storageKey,
-    };
+    final String scopedKey = _resolvedStorageKey(targetWalletPath);
+    final Set<String> keysToDelete = <String>{scopedKey, _storageKey};
     Object? firstError;
     StackTrace? firstStackTrace;
     for (final String key in keysToDelete) {
@@ -634,15 +635,15 @@ final class DefaultMobileAuthService implements MobileAuthService {
     if (firstError != null) {
       Error.throwWithStackTrace(firstError, firstStackTrace!);
     }
-    await _writeEnrollmentHint(false, walletPath);
-    if (_resolvedStorageKey(walletPath) != _storageKey) {
+    await _writeEnrollmentHint(false, targetWalletPath);
+    if (scopedKey != _storageKey) {
       await _writeEnrollmentHint(false, '');
     }
   }
 
-  Future<void> _clearStoredCredentialBestEffort() async {
+  Future<void> _clearStoredCredentialBestEffort({String? walletPath}) async {
     try {
-      await clearStoredCredential();
+      await clearStoredCredential(walletPath: walletPath);
     } on Object {
       // Already logged by clearStoredCredential.
     }
@@ -655,6 +656,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
     if (!_caps.supportsBiometricUnlock) {
       return const BiometricAuthInvalidated();
     }
+    final String targetWalletPath = _walletPathProvider() ?? '';
 
     try {
       final bool available = await _probeBiometricAvailability();
@@ -664,9 +666,9 @@ final class DefaultMobileAuthService implements MobileAuthService {
         );
       }
 
-      final String scopedKey = _resolvedStorageKey();
+      final String scopedKey = _resolvedStorageKey(targetWalletPath);
       final OsBiometricCredentialStore? osStore = _osBiometricStore;
-      final bool? enrollmentHint = _readEnrollmentHint();
+      final bool? enrollmentHint = _readEnrollmentHint(targetWalletPath);
       if (osStore != null &&
           osStore.promptsOsBiometricOnContainsKey &&
           _activePrefs() != null) {
@@ -678,7 +680,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
           key: scopedKey,
         );
         if (!hasStoredCredential) {
-          await _writeEnrollmentHint(false);
+          await _writeEnrollmentHint(false, targetWalletPath);
           return const BiometricAuthInvalidated();
         }
       }
@@ -698,11 +700,11 @@ final class DefaultMobileAuthService implements MobileAuthService {
         key: scopedKey,
       );
       if (storedPassword == null || storedPassword.isEmpty) {
-        await _clearStoredCredentialBestEffort();
+        await _clearStoredCredentialBestEffort(walletPath: targetWalletPath);
         return const BiometricAuthInvalidated();
       }
       if (enrollmentHint == null) {
-        await _writeEnrollmentHint(true);
+        await _writeEnrollmentHint(true, targetWalletPath);
       }
 
       return BiometricAuthSuccess(storedPassword);
@@ -717,7 +719,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
         return const BiometricAuthCancelled();
       }
       if (_isCredentialInvalidatedError(error)) {
-        await _clearStoredCredentialBestEffort();
+        await _clearStoredCredentialBestEffort(walletPath: targetWalletPath);
         return const BiometricAuthInvalidated();
       }
       return BiometricAuthFailure(error.message ?? error.code);

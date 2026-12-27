@@ -164,7 +164,7 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
     return tokens.values.toList(growable: false);
   }
 
-  BigInt _parsedRequestAmount() {
+  BigInt _parsedRequestAmount(Token token) {
     if (!_showPaymentRequest) {
       return BigInt.zero;
     }
@@ -173,20 +173,20 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
       return BigInt.zero;
     }
     try {
-      final BigInt parsed = raw.extractDecimals(_requestToken.decimals);
+      final BigInt parsed = raw.extractDecimals(token.decimals);
       return parsed > BigInt.zero ? parsed : BigInt.zero;
     } on Object {
       return BigInt.zero;
     }
   }
 
-  String _activeQrPayload() {
-    final BigInt amount = _parsedRequestAmount();
+  String _activeQrPayload(Token token) {
+    final BigInt amount = _parsedRequestAmount(token);
     if (!_showPaymentRequest || amount <= BigInt.zero) {
       return _selectedAddress;
     }
-    return '${_requestToken.symbol.toLowerCase()}:$_selectedAddress'
-        '?zts=${_requestToken.tokenStandard}&amount=$amount';
+    return '${token.symbol.toLowerCase()}:$_selectedAddress'
+        '?zts=${token.tokenStandard}&amount=$amount';
   }
 
   String? _resolvedAddressLabel() {
@@ -298,7 +298,7 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
             (Token t) => t.tokenStandard == _requestToken.tokenStandard,
           )
         : kZnnCoin;
-    final String qrPayload = _activeQrPayload();
+    final String qrPayload = _activeQrPayload(selectedRequestToken);
     final bool hasPaymentRequestPayload = qrPayload != _selectedAddress;
     final String? displayLabel = _resolvedAddressLabel();
     final QrImage qrImage = QrImage(
@@ -422,7 +422,19 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
                     .toList(growable: false),
                 onChanged: (String? value) {
                   if (value != null && value != _selectedAddress) {
-                    setState(() => _selectedAddress = value);
+                    setState(() {
+                      _selectedAddress = value;
+                      final List<Token> nextTokens = _availableRequestTokens(
+                        context,
+                      );
+                      final bool stillAvailable = nextTokens.any(
+                        (Token t) =>
+                            t.tokenStandard == _requestToken.tokenStandard,
+                      );
+                      if (!stillAvailable) {
+                        _requestToken = kZnnCoin;
+                      }
+                    });
                   }
                 },
               ),

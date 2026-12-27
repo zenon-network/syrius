@@ -64,6 +64,7 @@ class MobileEarnTab extends StatefulWidget {
   const MobileEarnTab({
     required this.network,
     this.initialSection = MobileEarnSection.staking,
+    this.sectionRequestNonce = 0,
     this.stakesBloc,
     this.uncollectedStakingRewardsBloc,
     this.stakingRewardsHistoryBloc,
@@ -85,6 +86,12 @@ class MobileEarnTab extends StatefulWidget {
 
   /// Initial segment to display.
   final MobileEarnSection initialSection;
+
+  /// Monotonic counter incremented by the parent shell whenever an explicit
+  /// shortcut (such as Wallet -> Plasma) requests [initialSection], so
+  /// repeated shortcut activations switch back even if [initialSection] did
+  /// not change.
+  final int sectionRequestNonce;
 
   /// Optional test override for [StakesBloc].
   final StakesBloc? stakesBloc;
@@ -136,8 +143,17 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
   @override
   void didUpdateWidget(covariant MobileEarnTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialSection != widget.initialSection) {
+    if (oldWidget.initialSection != widget.initialSection ||
+        oldWidget.sectionRequestNonce != widget.sectionRequestNonce) {
       _section = widget.initialSection;
+    }
+  }
+
+  T? _tryReadAncestorBloc<T extends Object>(BuildContext context) {
+    try {
+      return context.read<T>();
+    } on Object {
+      return null;
     }
   }
 
@@ -207,7 +223,8 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
                 ..add(InfiniteListRefreshRequested(address: address)),
         ),
         _provideOrCreate<UncollectedStakingRewardsBloc>(
-          widget.uncollectedStakingRewardsBloc,
+          widget.uncollectedStakingRewardsBloc ??
+              _tryReadAncestorBloc<UncollectedStakingRewardsBloc>(context),
           (_) =>
               UncollectedStakingRewardsBloc(zenon: zenon!)
                 ..add(FetchRequestData(address: address)),
@@ -227,7 +244,8 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
                 ..add(const InfiniteListRefreshRequested()),
         ),
         _provideOrCreate<UncollectedPillarRewardsBloc>(
-          widget.uncollectedPillarRewardsBloc,
+          widget.uncollectedPillarRewardsBloc ??
+              _tryReadAncestorBloc<UncollectedPillarRewardsBloc>(context),
           (_) =>
               UncollectedPillarRewardsBloc(zenon: zenon!)
                 ..add(FetchRequestData(address: address)),
@@ -739,7 +757,6 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
   }
 
   Future<void> _batchCancelSelectedPlasma(
-    BuildContext context,
     List<FusionEntryWrapper> revocableEntries,
   ) async {
     if (_batchCancellingPlasma) {
@@ -762,7 +779,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
       confirmLabel: context.l10n.cancelFusesCount(targets.length),
       destructive: true,
     );
-    if (!context.mounted || !(confirmed ?? false)) {
+    if (!mounted || !(confirmed ?? false)) {
       return;
     }
 
@@ -773,7 +790,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
 
     try {
       for (final Hash target in targets) {
-        if (!mounted || !context.mounted) {
+        if (!mounted) {
           break;
         }
         final Completer<CancelPlasmaState?> completer =
@@ -802,7 +819,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
           break;
         }
       }
-      if (mounted && context.mounted) {
+      if (mounted) {
         if (succeeded > 0) {
           context.read<FusedPlasmaBloc>().add(
             InfiniteListRefreshRequested(address: widget.address),
@@ -1082,7 +1099,8 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
       bloc: historyBloc,
       builder: (BuildContext context, FetchState<RewardHistoryList> state) {
         if (state is! FetchPopulated<RewardHistoryList> ||
-            state.data.list.isEmpty) {
+            state.data.list.isEmpty ||
+            !_isFetchStateMatchingAddress(historyBloc, widget.address)) {
           return const SizedBox.shrink();
         }
         return Padding(
@@ -1128,7 +1146,8 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
       bloc: historyBloc,
       builder: (BuildContext context, FetchState<RewardHistoryList> state) {
         if (state is! FetchPopulated<RewardHistoryList> ||
-            state.data.list.isEmpty) {
+            state.data.list.isEmpty ||
+            !_isFetchStateMatchingAddress(historyBloc, widget.address)) {
           return const SizedBox.shrink();
         }
         return Padding(
@@ -2625,7 +2644,6 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                                           ? null
                                           : () => unawaited(
                                               _batchCancelSelectedPlasma(
-                                                context,
                                                 entries,
                                               ),
                                             ),

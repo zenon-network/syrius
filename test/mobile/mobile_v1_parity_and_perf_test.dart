@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:reown_walletkit/reown_walletkit.dart' hide Address;
@@ -14,6 +16,7 @@ import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -34,6 +37,8 @@ class _MockEmbeddedApi extends Mock implements EmbeddedApi {}
 class _MockStakeApi extends Mock implements StakeApi {}
 
 class _MockPillarApi extends Mock implements PillarApi {}
+
+class _MockSentinelApi extends Mock implements SentinelApi {}
 
 class _MockPlasmaApi extends Mock implements PlasmaApi {}
 
@@ -130,6 +135,28 @@ class _MockWalletFile extends Mock implements WalletFile {}
 class _MockResetWalletCubit extends MockCubit<ResetWalletState>
     implements ResetWalletCubit {}
 
+class _InMemoryNotificationsRepo implements NotificationsRepository {
+  @override
+  Future<void> addNotification(
+    WalletNotification notification, {
+    int maxEntries = kNotificationsEntriesLimit,
+  }) async {}
+
+  @override
+  Future<void> clearAllNotifications() async {}
+
+  @override
+  Future<void> deleteNotification(dynamic key) async {}
+
+  @override
+  Future<List<StoredWalletNotification>> loadNotifications({
+    int limit = kNotificationsResultLimit,
+  }) async => const <StoredWalletNotification>[];
+
+  @override
+  Stream<void> watchChanges() => const Stream<void>.empty();
+}
+
 class _FakeSharedPrefsService extends SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
 
@@ -141,6 +168,19 @@ class _FakeSharedPrefsService extends SharedPrefsService {
   @override
   Future<void> put(String key, dynamic value) async {
     store[key] = value;
+  }
+}
+
+class _SelectiveFailSharedPrefsService extends _FakeSharedPrefsService {
+  final Set<String> failOnPutKeys = <String>{};
+  bool failAllPuts = false;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    if (failAllPuts || failOnPutKeys.contains(key)) {
+      throw StateError('Simulated prefs failure for $key');
+    }
+    await super.put(key, value);
   }
 }
 
@@ -281,6 +321,7 @@ void main() {
       ),
     );
     registerFallbackValue(const PeersRequested(reset: true));
+    registerFallbackValue(const InfiniteListRefreshRequested());
   });
 
   setUp(() async {
@@ -1768,6 +1809,1164 @@ void main() {
         for (int i = 0; i < 10 && !closed; i++) {
           await tester.pump();
         }
+      },
+    );
+  });
+
+  group('PR 2 — CodeRabbit review regression coverage', () {
+    testWidgets(
+      'MobileAppShell provides and fetches uncollected rewards for Wallet To '
+      'Collect card, refreshes on address switch, and repeats Plasma shortcut',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        final StreamController<bool> wsRestartCtrl =
+            StreamController<bool>.broadcast();
+        addTearDown(wsRestartCtrl.close);
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        when(
+          () => mockWsClient.restartedStream,
+        ).thenAnswer((_) => wsRestartCtrl.stream);
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        final _MockEmbeddedApi mockEmbedded = _MockEmbeddedApi();
+        final _MockPillarApi mockPillar = _MockPillarApi();
+        final _MockSentinelApi mockSentinel = _MockSentinelApi();
+        final _MockStakeApi mockStake = _MockStakeApi();
+        final _MockPlasmaApi mockPlasma = _MockPlasmaApi();
+        when(() => mockZenon.embedded).thenReturn(mockEmbedded);
+        when(() => mockEmbedded.pillar).thenReturn(mockPillar);
+        when(() => mockEmbedded.sentinel).thenReturn(mockSentinel);
+        when(() => mockEmbedded.stake).thenReturn(mockStake);
+        when(() => mockEmbedded.plasma).thenReturn(mockPlasma);
+        when(
+          () => mockPillar.getUncollectedReward(any()),
+        ).thenAnswer((Invocation inv) async {
+          final Address a = inv.positionalArguments.first as Address;
+          return UncollectedReward.fromJson(<String, dynamic>{
+            'address': a.toString(),
+            'znnAmount': a.toString() == addr1 ? '250000000' : '500000000',
+            'qsrAmount': '0',
+          });
+        });
+        when(
+          () => mockSentinel.getUncollectedReward(any()),
+        ).thenAnswer((Invocation inv) async {
+          final Address a = inv.positionalArguments.first as Address;
+          return UncollectedReward.fromJson(<String, dynamic>{
+            'address': a.toString(),
+            'znnAmount': '0',
+            'qsrAmount': '0',
+          });
+        });
+        when(
+          () => mockStake.getUncollectedReward(any()),
+        ).thenAnswer((Invocation inv) async {
+          final Address a = inv.positionalArguments.first as Address;
+          return UncollectedReward.fromJson(<String, dynamic>{
+            'address': a.toString(),
+            'znnAmount': '0',
+            'qsrAmount': '100000000',
+          });
+        });
+        when(
+          () => mockStake.getEntriesByAddress(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer(
+          (_) async => StakeList(
+            totalAmount: BigInt.zero,
+            totalWeightedAmount: BigInt.zero,
+            count: 0,
+            list: const <StakeEntry>[],
+          ),
+        );
+        when(
+          () => mockPillar.getAll(
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer(
+          (_) async => PillarInfoList.fromJson(const <String, dynamic>{
+            'count': 0,
+            'list': <dynamic>[],
+          }),
+        );
+        when(
+          () => mockPlasma.getEntriesByAddress(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer(
+          (_) async => FusionEntryList.fromJson(const <String, dynamic>{
+            'qsrAmount': '0',
+            'count': 0,
+            'list': <dynamic>[],
+          }),
+        );
+        when(() => mockPlasma.get(any())).thenAnswer(
+          (_) async => PlasmaInfo(
+            currentPlasma: 42000,
+            maxPlasma: 100000,
+            qsrAmount: BigInt.zero,
+          ),
+        );
+        zenon = mockZenon;
+
+        final _MockMultipleBalanceBloc balBloc = _MockMultipleBalanceBloc();
+        when(() => balBloc.state).thenReturn(
+          MultipleBalanceState(
+            status: MultipleBalanceStatus.success,
+            data: <String, AccountInfo>{
+              addr1: AccountInfo(
+                address: addr1,
+                blockCount: 1,
+                balanceInfoList: <BalanceInfoListItem>[
+                  BalanceInfoListItem(
+                    token: kZnnCoin,
+                    balance: BigInt.from(1000000000),
+                  ),
+                ],
+              ),
+              addr2: AccountInfo(
+                address: addr2,
+                blockCount: 1,
+                balanceInfoList: <BalanceInfoListItem>[
+                  BalanceInfoListItem(
+                    token: kZnnCoin,
+                    balance: BigInt.from(2000000000),
+                  ),
+                ],
+              ),
+            },
+          ),
+        );
+        whenListen(balBloc, const Stream<MultipleBalanceState>.empty());
+
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          latestBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        when(() => pendingBloc.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+
+        final _MockPlasmaStatsBloc plasmaStatsBloc = _MockPlasmaStatsBloc();
+        when(() => plasmaStatsBloc.state).thenReturn(
+          const InfiniteListState<PlasmaInfoWrapper>(
+            status: InfiniteListStatus.success,
+            data: <PlasmaInfoWrapper>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          plasmaStatsBloc,
+          const Stream<InfiniteListState<PlasmaInfoWrapper>>.empty(),
+        );
+
+        final _MockDelegationStatsBloc delStatsBloc =
+            _MockDelegationStatsBloc();
+        when(() => delStatsBloc.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => delStatsBloc.state,
+        ).thenReturn(const FetchInitial<DelegationInfo>());
+        whenListen(
+          delStatsBloc,
+          const Stream<FetchState<DelegationInfo>>.empty(),
+        );
+
+        final _MockNodeSyncStatusCubit syncCubit = _MockNodeSyncStatusCubit();
+        when(() => syncCubit.state).thenReturn(
+          NodeSyncStatusState(
+            status: TimerStatus.success,
+            data: Pair<SyncState, SyncInfo>(
+              SyncState.syncDone,
+              SyncInfo.fromJson(<String, dynamic>{
+                'state': SyncState.syncDone.index,
+                'currentHeight': 100,
+                'targetHeight': 100,
+              }),
+            ),
+          ),
+        );
+        whenListen(syncCubit, const Stream<NodeSyncStatusState>.empty());
+
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(addrNotifier.dispose);
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+        final _MockWeb3WalletService mockWc = _MockWeb3WalletService();
+        when(
+          () => mockWc.emitAddressChangeEvent(any()),
+        ).thenAnswer((_) async {});
+        when(mockWc.getPendingSessionRequests).thenReturn(
+          const <String, SessionRequest>{},
+        );
+        when(mockWc.getPendingSessionProposals).thenReturn(
+          const <String, ProposalData>{},
+        );
+        final bool hadWc = sl.isRegistered<IWeb3WalletService>();
+        final IWeb3WalletService? prevWc = hadWc
+            ? sl<IWeb3WalletService>()
+            : null;
+        if (hadWc) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(mockWc);
+        addTearDown(() async {
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (prevWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(prevWc);
+          }
+        });
+
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen(sendBloc, const Stream<SendTransactionState>.empty());
+
+        await tester.pumpWidget(
+          _wrapApp(
+            MobileAppShell(
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+              onLockPressed: () {},
+              onRefreshRequested: () async {},
+              onChangeAutoLockTime: () async {},
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<MultipleBalanceBloc>.value(value: balBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+              BlocProvider<PlasmaStatsBloc>.value(value: plasmaStatsBloc),
+              BlocProvider<DelegationStatsBloc>.value(value: delStatsBloc),
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<NodeSyncStatusCubit>.value(value: syncCubit),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Wallet To Collect card appears automatically with 2.5 ZNN and 1 QSR.
+        expect(
+          find.byKey(const Key('mobile_wallet_to_collect_card')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('2.5 ZNN'), findsOneWidget);
+        expect(find.textContaining('1 QSR'), findsOneWidget);
+
+        // Switching selected address refreshes uncollected rewards for addr2.
+        addrNotifier.changeSelectedAddress(addr2);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('5 ZNN'), findsOneWidget);
+
+        // Repeated Plasma shortcut resets Earn back to Plasma even after user
+        // navigated to Staking inside Earn.
+        await tester.tap(find.text('PLASMA'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_open_fuse_button')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('mobile_earn_segment_control')),
+            matching: find.text('Staking'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_open_stake_button')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('mobile_nav_wallet')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('PLASMA'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_open_fuse_button')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'MobileActivityTab preserves scoped address on pull-to-refresh',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          latestBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        when(() => pendingBloc.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(addrNotifier.dispose);
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+
+        String? receivedScopedAddress;
+        await tester.pumpWidget(
+          _wrapApp(
+            MobileActivityTab(
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+              onRefreshRequested: () async {},
+              onScopedRefreshRequested: (String? scoped) async {
+                receivedScopedAddress = scoped;
+              },
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Scope Activity to addr2 while kSelectedAddress remains addr1.
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_address_scope_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_scope_addr_$addr2')),
+        );
+        await tester.pumpAndSettle();
+
+        final RefreshIndicator indicator = tester.widget<RefreshIndicator>(
+          find.byType(RefreshIndicator),
+        );
+        await indicator.onRefresh();
+        await tester.pumpAndSettle();
+
+        expect(receivedScopedAddress, addr2);
+      },
+    );
+
+    testWidgets(
+      'MobileEarnTab hides reward history charts for foreign loadedAddress and '
+      'refreshes Plasma fusions when batch cancel finishes after leaving tab',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        final StreamController<bool> wsRestartCtrl =
+            StreamController<bool>.broadcast();
+        addTearDown(wsRestartCtrl.close);
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        when(
+          () => mockWsClient.restartedStream,
+        ).thenAnswer((_) => wsRestartCtrl.stream);
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        final _MockEmbeddedApi mockEmbedded = _MockEmbeddedApi();
+        final _MockStakeApi mockStake = _MockStakeApi();
+        final _MockPillarApi mockPillar = _MockPillarApi();
+        final _MockPlasmaApi mockPlasma = _MockPlasmaApi();
+        when(() => mockZenon.embedded).thenReturn(mockEmbedded);
+        when(() => mockEmbedded.stake).thenReturn(mockStake);
+        when(() => mockEmbedded.pillar).thenReturn(mockPillar);
+        when(() => mockEmbedded.plasma).thenReturn(mockPlasma);
+        zenon = mockZenon;
+
+        final RewardHistoryList sampleHistory = RewardHistoryList.fromJson(
+          const <String, dynamic>{
+            'count': 1,
+            'list': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'epoch': 10,
+                'znnAmount': '100000000',
+                'qsrAmount': '200000000',
+              },
+            ],
+          },
+        );
+
+        final _MockStakesBloc stakesBloc = _MockStakesBloc();
+        when(() => stakesBloc.totalStakedAmount).thenReturn(BigInt.zero);
+        when(() => stakesBloc.state).thenReturn(
+          const InfiniteListState<StakeEntry>(
+            status: InfiniteListStatus.success,
+            data: <StakeEntry>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          stakesBloc,
+          const Stream<InfiniteListState<StakeEntry>>.empty(),
+        );
+
+        final _MockUncollectedStakingRewardsBloc uncolStake =
+            _MockUncollectedStakingRewardsBloc();
+        when(() => uncolStake.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => uncolStake.state,
+        ).thenReturn(const FetchInitial<UncollectedReward>());
+        whenListen(
+          uncolStake,
+          const Stream<FetchState<UncollectedReward>>.empty(),
+        );
+
+        final _MockStakingRewardsHistoryBloc stakeHist =
+            _MockStakingRewardsHistoryBloc();
+        // Foreign loadedAddress (addr2) while active address is addr1!
+        when(() => stakeHist.loadedAddress).thenReturn(Address.parse(addr2));
+        when(
+          () => stakeHist.state,
+        ).thenReturn(FetchPopulated<RewardHistoryList>(data: sampleHistory));
+        whenListen(
+          stakeHist,
+          const Stream<FetchState<RewardHistoryList>>.empty(),
+        );
+
+        final _MockPillarRewardsHistoryBloc pillarHist =
+            _MockPillarRewardsHistoryBloc();
+        when(() => pillarHist.loadedAddress).thenReturn(Address.parse(addr2));
+        when(
+          () => pillarHist.state,
+        ).thenReturn(FetchPopulated<RewardHistoryList>(data: sampleHistory));
+        whenListen(
+          pillarHist,
+          const Stream<FetchState<RewardHistoryList>>.empty(),
+        );
+
+        final _MockCancelStakeBloc cancelStakeBloc = _MockCancelStakeBloc();
+        when(
+          () => cancelStakeBloc.state,
+        ).thenReturn(const CancelStakeInitial());
+        whenListen(cancelStakeBloc, const Stream<CancelStakeState>.empty());
+
+        final _MockPillarsBloc pillarsBloc = _MockPillarsBloc();
+        when(() => pillarsBloc.state).thenReturn(
+          const InfiniteListState<PillarInfo>(
+            status: InfiniteListStatus.success,
+            data: <PillarInfo>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          pillarsBloc,
+          const Stream<InfiniteListState<PillarInfo>>.empty(),
+        );
+
+        final _MockUncollectedPillarRewardsBloc uncolPillar =
+            _MockUncollectedPillarRewardsBloc();
+        when(() => uncolPillar.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => uncolPillar.state,
+        ).thenReturn(const FetchInitial<UncollectedReward>());
+        whenListen(
+          uncolPillar,
+          const Stream<FetchState<UncollectedReward>>.empty(),
+        );
+
+        final _MockDelegationStatsBloc delStats = _MockDelegationStatsBloc();
+        when(() => delStats.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => delStats.state,
+        ).thenReturn(const FetchInitial<DelegationInfo>());
+        whenListen(delStats, const Stream<FetchState<DelegationInfo>>.empty());
+
+        final _MockDelegationBloc delBloc = _MockDelegationBloc();
+        when(() => delBloc.state).thenReturn(const DelegationInitial());
+        whenListen(delBloc, const Stream<DelegationState>.empty());
+
+        final _MockUndelegateBloc undelBloc = _MockUndelegateBloc();
+        when(() => undelBloc.state).thenReturn(const UndelegateInitial());
+        whenListen(undelBloc, const Stream<UndelegateState>.empty());
+
+        final Hash fusionId = Hash.digest(
+          Uint8List.fromList(List<int>.filled(32, 9)),
+        );
+        final Hash fusionId2 = Hash.digest(
+          Uint8List.fromList(List<int>.filled(32, 10)),
+        );
+        final _MockFusedPlasmaBloc fusedPlasmaBloc = _MockFusedPlasmaBloc();
+        when(() => fusedPlasmaBloc.state).thenReturn(
+          InfiniteListState<FusionEntryWrapper>(
+            status: InfiniteListStatus.success,
+            data: <FusionEntryWrapper>[
+              FusionEntryWrapper(
+                fusionEntry: FusionEntry.fromJson(<String, dynamic>{
+                  'qsrAmount': '1000000000',
+                  'beneficiary': addr1,
+                  'expirationHeight': 1,
+                  'id': fusionId.toString(),
+                }),
+                isRevocable: true,
+              ),
+              FusionEntryWrapper(
+                fusionEntry: FusionEntry.fromJson(<String, dynamic>{
+                  'qsrAmount': '1000000000',
+                  'beneficiary': addr1,
+                  'expirationHeight': 2,
+                  'id': fusionId2.toString(),
+                }),
+                isRevocable: true,
+              ),
+            ],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          fusedPlasmaBloc,
+          const Stream<InfiniteListState<FusionEntryWrapper>>.empty(),
+        );
+
+        final _MockFusePlasmaBloc fuseBloc = _MockFusePlasmaBloc();
+        when(() => fuseBloc.state).thenReturn(const FusePlasmaInitial());
+        whenListen(fuseBloc, const Stream<FusePlasmaState>.empty());
+
+        final StreamController<CancelPlasmaState> cancelCtrl =
+            StreamController<CancelPlasmaState>.broadcast(sync: true);
+        addTearDown(cancelCtrl.close);
+        final _MockCancelPlasmaBloc cancelPlasmaBloc = _MockCancelPlasmaBloc();
+        when(() => cancelPlasmaBloc.state).thenReturn(
+          const CancelPlasmaInitial(),
+        );
+        whenListen(cancelPlasmaBloc, cancelCtrl.stream);
+
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen(sendBloc, const Stream<SendTransactionState>.empty());
+
+        final _MockPlasmaStatsBloc plasmaStatsBloc = _MockPlasmaStatsBloc();
+        when(() => plasmaStatsBloc.state).thenReturn(
+          const InfiniteListState<PlasmaInfoWrapper>(
+            status: InfiniteListStatus.success,
+            data: <PlasmaInfoWrapper>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          plasmaStatsBloc,
+          const Stream<InfiniteListState<PlasmaInfoWrapper>>.empty(),
+        );
+
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(addrNotifier.dispose);
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileEarnTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                stakesBloc: stakesBloc,
+                uncollectedStakingRewardsBloc: uncolStake,
+                stakingRewardsHistoryBloc: stakeHist,
+                cancelStakeBloc: cancelStakeBloc,
+                pillarsBloc: pillarsBloc,
+                uncollectedPillarRewardsBloc: uncolPillar,
+                pillarRewardsHistoryBloc: pillarHist,
+                delegationBloc: delBloc,
+                undelegateBloc: undelBloc,
+                fusedPlasmaBloc: fusedPlasmaBloc,
+                fusePlasmaBloc: fuseBloc,
+                cancelPlasmaBloc: cancelPlasmaBloc,
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<DelegationStatsBloc>.value(value: delStats),
+              BlocProvider<PlasmaStatsBloc>.value(value: plasmaStatsBloc),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Staking chart suppressed because history loadedAddress != addr1.
+        expect(
+          find.byKey(const Key('mobile_staking_rewards_chart')),
+          findsNothing,
+        );
+
+        // Pillar chart also suppressed for foreign loadedAddress.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('mobile_earn_segment_control')),
+            matching: find.text('Pillars'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_pillar_rewards_chart')),
+          findsNothing,
+        );
+
+        // Start batch cancel on Plasma, switch to Staking mid-flight, then emit
+        // CancelPlasmaDone and verify FusedPlasmaBloc still refreshes.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('mobile_earn_segment_control')),
+            matching: find.text('Plasma'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(Key('mobile_select_plasma_$fusionId')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_plasma_batch_cancel_button')),
+        );
+        await tester.pumpAndSettle();
+        // Confirm modal
+        await tester.tap(find.textContaining('Cancel 1 fuse').last);
+        await tester.pump(const Duration(milliseconds: 300));
+        verify(
+          () => cancelPlasmaBloc.add(
+            any(
+              that: isA<CancelPlasmaRequested>().having(
+                (CancelPlasmaRequested e) => e.plasmaHash,
+                'plasmaHash',
+                fusionId,
+              ),
+            ),
+          ),
+        ).called(1);
+
+        // Leave Plasma section while batch cancel is in flight.
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('mobile_earn_segment_control')),
+            matching: find.text('Staking'),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        cancelCtrl.add(const CancelPlasmaDone());
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pumpAndSettle();
+
+        verify(
+          () => fusedPlasmaBloc.add(
+            any(
+              that: isA<InfiniteListRefreshRequested>().having(
+                (InfiniteListRefreshRequested e) => e.address,
+                'address',
+                Address.parse(addr1),
+              ),
+            ),
+          ),
+        ).called(1);
+      },
+    );
+
+    testWidgets(
+      'MobileNodeManagementScreen probes initial nodes once and displays '
+      'editNodeError inline',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String node1 = 'wss://my.hc1node.com:35998';
+        const String customNode = 'wss://custom.node:35998';
+        final _MockNodeManagementBloc bloc = _MockNodeManagementBloc();
+        const NodeManagementState state = NodeManagementState(
+          nodes: <String>[node1, customNode],
+          selectedNode: node1,
+          confirmedNode: node1,
+          clientChainId: 1,
+          connectedNodeChainId: 1,
+          autoReceive: true,
+          editNodeError: 'Node already exists',
+          editNodeErrorTarget: customNode,
+        );
+        when(() => bloc.state).thenReturn(state);
+        whenListen(bloc, const Stream<NodeManagementState>.empty());
+        when(() => bloc.isDefaultNode(node1)).thenReturn(true);
+        when(() => bloc.isDefaultNode(customNode)).thenReturn(false);
+        when(() => bloc.isCommunityNode(any())).thenReturn(false);
+
+        final Map<String, int> probeCounts = <String, int>{};
+        await tester.pumpWidget(
+          _wrapApp(
+            MobileNodeManagementScreen(
+              bloc: bloc,
+              probeNode: (String node) async {
+                probeCounts[node] = (probeCounts[node] ?? 0) + 1;
+                return const MobileNodeProbeResult(
+                  reachable: true,
+                  latencyMs: 25,
+                  chainId: 1,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(probeCounts[node1], 1);
+        expect(probeCounts[customNode], 1);
+        expect(
+          find.byKey(const Key('mobile_node_edit_error_1')),
+          findsOneWidget,
+        );
+        expect(find.text('Node already exists'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'MobileReceiveSheet encodes resolved fallback token when switching to an '
+      'address that does not hold the selected ZTS token',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final Token customToken = Token(
+          'Custom',
+          'CST',
+          'custom.example',
+          BigInt.from(1000000),
+          6,
+          Address.parse(addr1),
+          TokenStandard.fromBytes(Uint8List.fromList(List<int>.filled(10, 7))),
+          BigInt.from(1000000),
+          true,
+          true,
+          false,
+        );
+        final _MockMultipleBalanceBloc balBloc = _MockMultipleBalanceBloc();
+        when(() => balBloc.state).thenReturn(
+          MultipleBalanceState(
+            status: MultipleBalanceStatus.success,
+            data: <String, AccountInfo>{
+              addr1: AccountInfo(
+                address: addr1,
+                blockCount: 1,
+                balanceInfoList: <BalanceInfoListItem>[
+                  BalanceInfoListItem(
+                    token: kZnnCoin,
+                    balance: BigInt.from(100000000),
+                  ),
+                  BalanceInfoListItem(
+                    token: customToken,
+                    balance: BigInt.from(5000000),
+                  ),
+                ],
+              ),
+              addr2: AccountInfo(
+                address: addr2,
+                blockCount: 1,
+                balanceInfoList: <BalanceInfoListItem>[
+                  BalanceInfoListItem(
+                    token: kZnnCoin,
+                    balance: BigInt.from(100000000),
+                  ),
+                ],
+              ),
+            },
+          ),
+        );
+        whenListen(balBloc, const Stream<MultipleBalanceState>.empty());
+
+        String? sharedPayload;
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileReceiveSheet(
+                address: addr1,
+                onShareText: (String text) async => sharedPayload = text,
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<MultipleBalanceBloc>.value(value: balBloc),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enable payment request, select CST on addr1, enter amount 2.
+        await tester.tap(
+          find.byKey(const Key('mobile_receive_request_toggle')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_receive_request_token_dropdown')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('CST').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('mobile_receive_request_amount_field')),
+          '2',
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to addr2 (which does not hold CST) -> falls back to ZNN (8
+        // decimals) for both display and QR/Share payload.
+        await tester.tap(
+          find.byKey(const Key('mobile_receive_address_dropdown')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.textContaining('Address 2').last);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('mobile_receive_share_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          sharedPayload,
+          'znn:$addr2?zts=${kZnnCoin.tokenStandard}&amount=200000000',
+        );
+      },
+    );
+
+    testWidgets(
+      'MobileSendScreen immediately updates lookalike warning when contacts '
+      'change in AppUiPreferencesNotifier',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockMultipleBalanceBloc balBloc = _MockMultipleBalanceBloc();
+        when(() => balBloc.state).thenReturn(
+          MultipleBalanceState(
+            status: MultipleBalanceStatus.success,
+            data: <String, AccountInfo>{
+              addr1: AccountInfo(
+                address: addr1,
+                blockCount: 1,
+                balanceInfoList: <BalanceInfoListItem>[
+                  BalanceInfoListItem(
+                    token: kZnnCoin,
+                    balance: BigInt.from(500000000),
+                  ),
+                ],
+              ),
+            },
+          ),
+        );
+        whenListen(balBloc, const Stream<MultipleBalanceState>.empty());
+
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen(sendBloc, const Stream<SendTransactionState>.empty());
+
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          latestBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+        // Use a valid Zenon address whose first/last characters match a newly
+        // added contact, but not addr1/addr2.
+        const String contactAddr = 'z1qqjn9cc6qqqqqqqqqqqqqqqqqqqqqqqqjvsww7';
+        kDefaultAddressList = <String?>[addr2];
+        kSelectedAddress = addr2;
+        kAddressLabelMap = <String, String>{addr2: 'Address 2'};
+
+        await tester.pumpWidget(
+          _wrapApp(
+            MobileSendScreen(
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+              initialRecipient: addr1,
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<MultipleBalanceBloc>.value(value: balBloc),
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Initially no contact matches addr1 as a lookalike.
+        expect(
+          find.byKey(const Key('mobile_send_lookalike_warning')),
+          findsNothing,
+        );
+
+        // Adding a lookalike contact immediately surfaces the warning.
+        await uiPrefs.saveContact(contactAddr, 'Alice');
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('mobile_send_lookalike_warning')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'MobileSettingsTab rolls back kAutoEraseNumAttemptsKey on partial write '
+      'failure and recovers wallet rename on metadata migration failure',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _SelectiveFailSharedPrefsService prefs =
+            _SelectiveFailSharedPrefsService();
+        prefs.store[kAutoEraseNumAttemptsKey] = 5.0;
+        prefs.store[kAutoEraseEnabledKey] = true;
+        prefs.failOnPutKeys.add(kAutoEraseEnabledKey);
+        sharedPrefsService = prefs;
+        kAutoEraseWalletLimit = 5.0;
+        kAutoEraseWalletEnabled = true;
+
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'mobile_rename_rollback_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final File activeWallet = File(p.join(tempDir.path, 'Active'))
+          ..writeAsStringSync('{}');
+        final File otherWallet = File(p.join(tempDir.path, 'Other'))
+          ..writeAsStringSync('{}');
+        final String? prevWalletPath = kWalletPath;
+        kWalletPath = activeWallet.path;
+        addTearDown(() => kWalletPath = prevWalletPath);
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+        final TextScalingNotifier scaleNotifier = TextScalingNotifier();
+        addTearDown(scaleNotifier.dispose);
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        addTearDown(themeNotifier.dispose);
+        final bool hadNotif = sl.isRegistered<NotificationsBloc>();
+        final NotificationsBloc? prevNotif = hadNotif
+            ? sl<NotificationsBloc>()
+            : null;
+        final NotificationsBloc tempNotif = NotificationsBloc(
+          repository: _InMemoryNotificationsRepo(),
+        );
+        if (hadNotif) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(tempNotif);
+        addTearDown(() async {
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+          await tempNotif.close();
+          if (prevNotif != null) {
+            sl.registerSingleton<NotificationsBloc>(prevNotif);
+          }
+        });
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileSettingsTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onChangeAutoLockTime: () async {},
+                mobileAuthService: _FakeMobileAuthService(),
+                listWalletFiles: () async => <WalletFileEntry>[
+                  WalletFileEntry(
+                    path: activeWallet.path,
+                    fileName: 'Active',
+                    displayName: 'Active',
+                    baseAddress: addr1,
+                    isHardwareWallet: false,
+                  ),
+                  WalletFileEntry(
+                    path: otherWallet.path,
+                    fileName: 'Other',
+                    displayName: 'Other',
+                    baseAddress: addr2,
+                    isHardwareWallet: false,
+                  ),
+                ],
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: scaleNotifier,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Tap attempt limit "10" while kAutoEraseEnabledKey write fails ->
+        //    persisted kAutoEraseNumAttemptsKey rolls back to 5.0.
+        final Finder attemptsCtrl = find.byKey(
+          const Key('mobile_settings_auto_erase_attempts_control'),
+        );
+        await tester.scrollUntilVisible(
+          attemptsCtrl,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(
+          find.descendant(of: attemptsCtrl, matching: find.text('10')),
+        );
+        await tester.pumpAndSettle();
+        expect(prefs.store[kAutoEraseNumAttemptsKey], 5.0);
+        expect(kAutoEraseWalletLimit, 5.0);
+
+        // 2. Rename Other wallet when metadata migration fails -> file rolls
+        //    back to Other, and retrying once prefs recover succeeds cleanly.
+        prefs.failOnPutKeys.clear();
+        final String? otherFailedKey = unlockFailedAttemptsStorageKey(
+          otherWallet.path,
+        );
+        expect(otherFailedKey, isNotNull);
+        prefs.store[otherFailedKey!] = 2;
+        prefs.failAllPuts = true;
+
+        final Finder manageWalletsTile = find.byKey(
+          const Key('mobile_settings_manage_wallets_tile'),
+        );
+        await tester.scrollUntilVisible(
+          manageWalletsTile,
+          -200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(manageWalletsTile);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('mobile_wallet_rename_Other')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('mobile_wallet_rename_field')),
+          'Renamed',
+        );
+        await tester.pump();
+        await tester.runAsync(() async {
+          await tester.tap(
+            find.byKey(const Key('mobile_wallet_rename_confirm_button')),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        // Error surfaced and file was rolled back to Other on metadata
+        // migration failure.
+        expect(find.textContaining('Simulated prefs failure'), findsOneWidget);
+        expect(otherWallet.existsSync(), isTrue);
+        expect(File(p.join(tempDir.path, 'Renamed')).existsSync(), isFalse);
+
+        // Re-enable prefs and retry -> rename + metadata migration succeed.
+        prefs.failAllPuts = false;
+        await tester.runAsync(() async {
+          await tester.tap(
+            find.byKey(const Key('mobile_wallet_rename_confirm_button')),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+
+        final String renamedPath = p.join(tempDir.path, 'Renamed');
+        expect(File(renamedPath).existsSync(), isTrue);
+        expect(otherWallet.existsSync(), isFalse);
+        expect(
+          prefs.store[unlockFailedAttemptsStorageKey(renamedPath)],
+          2,
+        );
       },
     );
   });

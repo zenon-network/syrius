@@ -136,23 +136,17 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
       <String, MobileNodeProbeResult>{};
   int _probeGeneration = 0;
   List<String> _lastProbedNodes = const <String>[];
+  bool _probeSchedulePending = false;
   bool _peersExpanded = false;
 
   @override
   void initState() {
     super.initState();
     NodeUtils.connectionStateListenable.addListener(_onNodeConnectionChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      try {
-        _triggerProbes(context.read<NodeManagementBloc>().state.nodes);
-      } on Object {
-        // Ignore if BLoC is unavailable.
-      }
-    });
   }
+
+  static bool _nodeListsMatch(List<String> a, List<String> b) =>
+      a.length == b.length && a.every(b.contains);
 
   @override
   void dispose() {
@@ -166,13 +160,23 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
   }
 
   void _triggerProbes(List<String> nodes) {
+    final List<String> previousNodes = _lastProbedNodes;
     _lastProbedNodes = List<String>.from(nodes);
+    _probes.removeWhere((String key, _) => !nodes.contains(key));
     if (widget.probeNode == null &&
         WidgetsBinding.instance is! WidgetsFlutterBinding) {
       return;
     }
+    final List<String> nodesToProbe = previousNodes.isEmpty
+        ? nodes
+        : nodes
+              .where((String node) => !_probes.containsKey(node))
+              .toList(growable: false);
+    if (nodesToProbe.isEmpty) {
+      return;
+    }
     final int gen = ++_probeGeneration;
-    for (final String node in nodes) {
+    for (final String node in nodesToProbe) {
       unawaited(_probeSingleNode(node, gen));
     }
   }
@@ -207,9 +211,19 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
     WebSocket? socket;
     try {
       final Stopwatch sw = Stopwatch()..start();
-      socket = await WebSocket.connect(
-        node,
-      ).timeout(const Duration(milliseconds: 2200));
+      final Future<WebSocket> connectFuture = WebSocket.connect(node);
+      try {
+        socket = await connectFuture.timeout(
+          const Duration(milliseconds: 2200),
+        );
+      } on TimeoutException {
+        unawaited(
+          connectFuture
+              .then((WebSocket lateSocket) => lateSocket.close())
+              .catchError((Object _) {}),
+        );
+        rethrow;
+      }
       final Completer<int?> chainCompleter = Completer<int?>();
       final StreamSubscription<dynamic> sub = socket.listen(
         (dynamic data) {
@@ -510,6 +524,21 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                           );
                         },
                   ),
+                  BlocListener<NodeManagementBloc, NodeManagementState>(
+                    listenWhen:
+                        (NodeManagementState prev, NodeManagementState curr) =>
+                            curr.editNodeError != null &&
+                            curr.editNodeError!.isNotEmpty &&
+                            (prev.editNodeError != curr.editNodeError ||
+                                prev.editNodeErrorTarget !=
+                                    curr.editNodeErrorTarget),
+                    listener:
+                        (BuildContext context, NodeManagementState state) {
+                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                            SnackBar(content: Text(state.editNodeError!)),
+                          );
+                        },
+                  ),
                 ],
                 child: BlocBuilder<NodeManagementBloc, NodeManagementState>(
                   builder: (BuildContext context, NodeManagementState state) {
@@ -544,11 +573,20 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                       state.confirmedNode,
                     );
 
-                    if (state.nodes.length != _lastProbedNodes.length ||
-                        !state.nodes.every(_lastProbedNodes.contains)) {
+                    if (!_probeSchedulePending &&
+                        !_nodeListsMatch(state.nodes, _lastProbedNodes)) {
+                      _probeSchedulePending = true;
                       WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          _triggerProbes(state.nodes);
+                        _probeSchedulePending = false;
+                        if (!mounted) {
+                          return;
+                        }
+                        final List<String> latestNodes = context
+                            .read<NodeManagementBloc>()
+                            .state
+                            .nodes;
+                        if (!_nodeListsMatch(latestNodes, _lastProbedNodes)) {
+                          _triggerProbes(latestNodes);
                         }
                       });
                     }
@@ -1287,6 +1325,17 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                         color: probe != null && !probe.reachable
                             ? tokens.error
                             : tokens.textMuted,
+                      ),
+                    ),
+                  if (state.editNodeErrorTarget == node &&
+                      state.editNodeError != null &&
+                      state.editNodeError!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        state.editNodeError!,
+                        key: Key('mobile_node_edit_error_$index'),
+                        style: TextStyle(fontSize: 11.5, color: tokens.error),
                       ),
                     ),
                 ],

@@ -196,21 +196,23 @@ abstract class WalletFile {
   /// Returns `null` when [name] is empty (caller handles optional vs required)
   /// or syntactically safe; returns
   /// [WalletNameValidationError.invalidCharacters] for `.`, `..`, leading-dot
-  /// hidden names, names containing `.tmp.`, trailing dots, names exceeding
-  /// [maxWalletNameUtf8Bytes] UTF-8 bytes, Windows reserved device names
-  /// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `COM¹`–`COM³`, `LPT1`–`LPT9`,
-  /// `LPT¹`–`LPT³`), or OS-disallowed filename characters.
+  /// hidden names, names containing `.tmp.` or ending in `.tmp`, trailing dots,
+  /// names exceeding [maxWalletNameUtf8Bytes] UTF-8 bytes, Windows reserved
+  /// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `COM¹`–`COM³`,
+  /// `LPT1`–`LPT9`, `LPT¹`–`LPT³`), or OS-disallowed filename characters.
   static WalletNameValidationError? validateWalletNameSyntax(String name) {
     final String trimmed = name.trim();
     if (trimmed.isEmpty) {
       return null;
     }
     final String stem = trimmed.split('.').first;
+    final String lower = trimmed.toLowerCase();
     if (trimmed == '.' ||
         trimmed == '..' ||
         trimmed.startsWith('.') ||
         trimmed.endsWith('.') ||
-        trimmed.toLowerCase().contains('.tmp.') ||
+        lower.contains('.tmp.') ||
+        lower.endsWith('.tmp') ||
         utf8.encode(trimmed).length > maxWalletNameUtf8Bytes ||
         _invalidWalletNameChars.hasMatch(trimmed) ||
         _windowsReservedDeviceName.hasMatch(stem) ||

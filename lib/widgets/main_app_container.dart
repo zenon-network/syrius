@@ -1527,6 +1527,10 @@ class _MainAppContainerState extends State<MainAppContainer>
                     ),
                     onLockPressed: _lockNow,
                     onRefreshRequested: _refreshCurrentDataAsync,
+                    onScopedRefreshRequested: (String? activityAddress) =>
+                        _refreshCurrentDataAsync(
+                          activityAddressOverride: activityAddress,
+                        ),
                     onNodeChanged: () =>
                         unawaited(_nodeSyncStatusCubit.resetForNodeSwitch()),
                     onChangeAutoLockTime: _onChangeAutoLockTime,
@@ -1687,9 +1691,11 @@ class _MainAppContainerState extends State<MainAppContainer>
     _navigateTo(Tabs.lock);
   }
 
-  Future<void> _refreshCurrentDataAsync() async {
+  Future<void> _refreshCurrentDataAsync({
+    String? activityAddressOverride,
+  }) async {
     await NodeUtils.reconnectWebSocketIfNeeded();
-    _refreshCurrentData();
+    _refreshCurrentData(activityAddressOverride: activityAddressOverride);
   }
 
   void _onDesktopNodeChanged() {
@@ -1697,7 +1703,7 @@ class _MainAppContainerState extends State<MainAppContainer>
     _navigateTo(Tabs.dashboard);
   }
 
-  void _refreshCurrentData() {
+  void _refreshCurrentData({String? activityAddressOverride}) {
     if (_isWalletLocked()) {
       return;
     }
@@ -1727,8 +1733,15 @@ class _MainAppContainerState extends State<MainAppContainer>
           plasmaBloc.add(const InfiniteListRefreshRequested());
         }
       }
-    } else if (kSelectedAddress != null && kSelectedAddress!.isNotEmpty) {
-      requestInitialTransactionsForAddress(kSelectedAddress);
+    } else {
+      final String? targetAddress =
+          (activityAddressOverride != null &&
+              activityAddressOverride.isNotEmpty)
+          ? activityAddressOverride
+          : kSelectedAddress;
+      if (targetAddress != null && targetAddress.isNotEmpty) {
+        requestInitialTransactionsForAddress(targetAddress);
+      }
     }
     if (sl.isRegistered<MultipleBalanceBloc>() &&
         kDefaultAddressList.isNotEmpty) {
