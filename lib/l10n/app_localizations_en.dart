@@ -937,6 +937,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'This option will delete the wallet cache and close the application';
 
   @override
+  String get deleteWalletCacheAndRestartApp =>
+      'This option will delete the wallet cache and restart the application';
+
+  @override
   String get deletesEncryptedWalletFileFromComputer =>
       'This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.';
 

@@ -239,6 +239,61 @@ void main() {
     );
 
     blocTest<SplashBloc, SplashState>(
+      'deleteCache flow on mobile restarts via initApp instead of calling '
+      'exitApp',
+      setUp: () {
+        walletPath = '/tmp/wallet';
+        selectedNode = 'wss://my.hc1node.com:35998';
+      },
+      build: () => SplashBloc(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        walletFileExists: (_) => true,
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        clearSharedWalletState: () async =>
+            callLog.add('clearSharedWalletState'),
+        stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
+        closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
+        closeHive: () async => callLog.add('closeHive'),
+        reopenSharedPrefs: () async => callLog.add('reopenSharedPrefs'),
+        deleteCacheBox: (String boxName) async =>
+            callLog.add('deleteCacheBox:$boxName'),
+        getWalletPath: () => walletPath,
+        getSelectedNode: () => selectedNode,
+        exitApp: () => callLog.add('exitApp'),
+      ),
+      act: (SplashBloc bloc) => bloc.add(
+        SplashStarted(
+          flow: SplashFlow.deleteCache,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      ),
+      expect: () => const <SplashState>[
+        SplashInProgress(),
+        SplashNavigateTo(SplashDestination.home),
+      ],
+      verify: (_) {
+        expect(callLog, <String>[
+          'setWalletInitIncomplete',
+          'clearLastNotification',
+          'stopWebSocketClient',
+          'clearAutoReceivePool',
+          'clearSharedWalletState',
+          'stopHtlcSwapSync',
+          'closeHtlcSwapStorage',
+          'closeHive',
+          for (final String box in kCacheOnlyBoxesToBeDeleted)
+            'deleteCacheBox:$box',
+          'reopenSharedPrefs',
+          'initApp',
+        ]);
+        expect(callLog, isNot(contains('exitApp')));
+      },
+    );
+
+    blocTest<SplashBloc, SplashState>(
       'resetWallet flow executes full reset sequence in exact order and '
       'navigates to accessWallet',
       setUp: () {

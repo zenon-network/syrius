@@ -530,7 +530,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       title: context.l10n.deleteCache,
       description:
           '${context.l10n.nodeDataAndNotificationsLabelsStay}\n\n'
-          '${context.l10n.deleteWalletCacheAndCloseApp}',
+          '${context.l10n.deleteWalletCacheAndRestartApp}',
       confirmLabel: context.l10n.delete,
       destructive: true,
       leadingIcon: Icons.warning_amber_rounded,
@@ -558,6 +558,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
         listWalletFiles: widget.listWalletFiles,
         onSwitchWalletRequested: widget.onSwitchWalletRequested,
         onAddWalletPressed: widget.onAddWalletPressed,
+        mobileAuthService: _authService,
       ),
     );
     if (mounted) {
@@ -2006,11 +2007,13 @@ class _MobileManageWalletsSheet extends StatefulWidget {
     this.listWalletFiles,
     this.onSwitchWalletRequested,
     this.onAddWalletPressed,
+    this.mobileAuthService,
   });
 
   final Future<List<WalletFileEntry>> Function()? listWalletFiles;
   final Future<void> Function(WalletFileEntry entry)? onSwitchWalletRequested;
   final VoidCallback? onAddWalletPressed;
+  final MobileAuthService? mobileAuthService;
 
   @override
   State<_MobileManageWalletsSheet> createState() =>
@@ -2048,7 +2051,10 @@ class _MobileManageWalletsSheetState extends State<_MobileManageWalletsSheet> {
       context: context,
       barrierDismissible: false,
       maxWidth: 400,
-      builder: (_) => _MobileRenameWalletDialog(entry: entry),
+      builder: (_) => _MobileRenameWalletDialog(
+        entry: entry,
+        mobileAuthService: widget.mobileAuthService,
+      ),
     );
     if ((renamed ?? false) && mounted) {
       await _refresh();
@@ -2122,6 +2128,14 @@ class _MobileManageWalletsSheetState extends State<_MobileManageWalletsSheet> {
       final File file = File(entry.path);
       if (file.existsSync()) {
         await file.delete();
+      }
+      final MobileAuthService authService =
+          widget.mobileAuthService ?? resolveMobileAuthService();
+      try {
+        await authService.clearStoredCredential(walletPath: entry.path);
+      } on Object {
+        // Best-effort biometric cleanup so remaining local wallet teardown
+        // still completes after removing the keystore file.
       }
       await WalletUtils.cleanupRemovedWalletData(
         entry.path,
@@ -2895,9 +2909,13 @@ class _MobileRenameAddressLabelDialogState
 }
 
 class _MobileRenameWalletDialog extends StatefulWidget {
-  const _MobileRenameWalletDialog({required this._entry});
+  const _MobileRenameWalletDialog({
+    required this._entry,
+    this._mobileAuthService,
+  });
 
   final WalletFileEntry _entry;
+  final MobileAuthService? _mobileAuthService;
 
   @override
   State<_MobileRenameWalletDialog> createState() =>
@@ -3027,6 +3045,13 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
         _movedFilePath = targetPath;
         _migrationCompletedForCurrentPath = false;
         movedInThisAttempt = true;
+        if (previousMovedPath != null) {
+          final String normalizedPrevious = p.normalize(previousMovedPath);
+          if (normalizedPrevious != normalizedTarget &&
+              normalizedPrevious != normalizedOld) {
+            _pendingIntermediateCleanupPaths.add(previousMovedPath);
+          }
+        }
       }
       if (needsMetadataMigration) {
         await WalletUtils.migrateFailedUnlockAttemptsOnRename(
@@ -3040,13 +3065,8 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
         _migrationCompletedForCurrentPath = true;
         _pendingMetadataSnapshot = null;
       }
-      if (previousMovedPath != null) {
-        final String normalizedPrevious = p.normalize(previousMovedPath);
-        if (normalizedPrevious != normalizedTarget &&
-            normalizedPrevious != normalizedOld) {
-          _pendingIntermediateCleanupPaths.add(previousMovedPath);
-        }
-      }
+      final MobileAuthService authService =
+          widget._mobileAuthService ?? resolveMobileAuthService();
       _pendingIntermediateCleanupPaths.removeWhere(
         (String candidate) => p.normalize(candidate) == normalizedTarget,
       );
@@ -3055,7 +3075,20 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
       )) {
         await WalletUtils.clearFailedUnlockAttemptsForWallet(stalePath);
         await WalletUtils.clearBackupStatusForWallet(stalePath);
+        try {
+          await authService.clearStoredCredential(walletPath: stalePath);
+        } on Object {
+          // Best-effort biometric cleanup for abandoned intermediate path.
+        }
         _pendingIntermediateCleanupPaths.remove(stalePath);
+      }
+      if (normalizedOld != normalizedTarget) {
+        try {
+          await authService.clearStoredCredential(walletPath: oldPath);
+        } on Object {
+          // Best-effort cleanup: the wallet has already moved and migrated
+          // metadata; user can re-enable biometrics under the new name.
+        }
       }
       _movedFilePath = null;
       _pendingMetadataSnapshot = null;

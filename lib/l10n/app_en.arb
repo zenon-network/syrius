@@ -669,6 +669,7 @@
   "deleteSwap": "Delete swap",
   "deleteSwapCannotBeUndone": "Are you sure you want to delete this swap? This action cannot be undone.",
   "deleteWalletCacheAndCloseApp": "This option will delete the wallet cache and close the application",
+  "deleteWalletCacheAndRestartApp": "This option will delete the wallet cache and restart the application",
   "deletesEncryptedWalletFileFromComputer": "This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.",
   "deletesEncryptedWalletFileFromDevice": "This deletes the encrypted wallet file from this device. You will need the seed phrase or a Seed Vault to recover it.",
   "deposit": "Deposit",

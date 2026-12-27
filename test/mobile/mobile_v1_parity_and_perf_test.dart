@@ -194,13 +194,17 @@ class _SelectiveFailSharedPrefsService extends _FakeSharedPrefsService {
 }
 
 class _FakeMobileAuthService implements MobileAuthService {
+  final List<String?> clearedWalletPaths = <String?>[];
+
   @override
   Future<BiometricAuthResult> authenticateAndRetrievePassword({
     required String localizedReason,
   }) async => const BiometricAuthCancelled();
 
   @override
-  Future<void> clearStoredCredential({String? walletPath}) async {}
+  Future<void> clearStoredCredential({String? walletPath}) async {
+    clearedWalletPaths.add(walletPath);
+  }
 
   @override
   Future<void> disableBiometricUnlock() async {}
@@ -4081,6 +4085,7 @@ void main() {
         addTearDown(scaleNotifier.dispose);
         final AppThemeNotifier themeNotifier = AppThemeNotifier();
         addTearDown(themeNotifier.dispose);
+        final _FakeMobileAuthService authService = _FakeMobileAuthService();
 
         await tester.pumpWidget(
           _wrapApp(
@@ -4090,7 +4095,7 @@ void main() {
                   rpcUrl: 'wss://my.hc1node.com:35998',
                 ),
                 onChangeAutoLockTime: () async {},
-                mobileAuthService: _FakeMobileAuthService(),
+                mobileAuthService: authService,
                 listWalletFiles: () async => <WalletFileEntry>[
                   WalletFileEntry(
                     path: activePath,
@@ -4204,9 +4209,167 @@ void main() {
         expect(prefs.get(unlockFailedAttemptsStorageKey(pathB)!), isNull);
         expect(prefs.get(backupKeyC), backupPayload);
         expect(
+          authService.clearedWalletPaths,
+          containsAll(<String>[pathA, pathB]),
+        );
+        expect(authService.clearedWalletPaths, isNot(contains(pathC)));
+        expect(
           find.byKey(const Key('mobile_wallet_rename_confirm_button')),
           findsNothing,
         );
+      },
+    );
+
+    testWidgets(
+      'MobileSettingsTab clears stored biometric credential when removing an '
+      'inactive wallet',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_remove_wallet_bio_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final String activePath = p.join(tempDir.path, 'Active');
+        File(activePath).writeAsStringSync('{}');
+        late final String removePath;
+        await tester.runAsync(() async {
+          final KeyStoreWalletFile created = await KeyStoreWalletFile.create(
+            'abstract affair idle position alien fluid board ordinary exist '
+            'afraid chapter wood wood guide sun walnut crew perfect place '
+            'firm poverty model side million',
+            'RemovePass1!',
+            name: 'ToRemove',
+            walletDirectory: tempDir,
+          );
+          removePath = created.walletPath;
+          await created.close();
+        });
+        expect(File(removePath).existsSync(), isTrue);
+
+        final String? prevWalletPath = kWalletPath;
+        kWalletPath = activePath;
+        addTearDown(() => kWalletPath = prevWalletPath);
+
+        final _SelectiveFailSharedPrefsService prefs =
+            _SelectiveFailSharedPrefsService();
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        sharedPrefsService = prefs;
+        addTearDown(() => sharedPrefsService = previousPrefs);
+
+        final bool hadNotif = sl.isRegistered<NotificationsBloc>();
+        final NotificationsBloc? prevNotif = hadNotif
+            ? sl<NotificationsBloc>()
+            : null;
+        final NotificationsBloc tempNotif = NotificationsBloc(
+          repository: _InMemoryNotificationsRepo(),
+        );
+        if (hadNotif) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(tempNotif);
+        addTearDown(() async {
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+          await tempNotif.close();
+          if (prevNotif != null) {
+            sl.registerSingleton<NotificationsBloc>(prevNotif);
+          }
+        });
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+        final TextScalingNotifier scaleNotifier = TextScalingNotifier();
+        addTearDown(scaleNotifier.dispose);
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        addTearDown(themeNotifier.dispose);
+        final _FakeMobileAuthService authService = _FakeMobileAuthService();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileSettingsTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onChangeAutoLockTime: () async {},
+                mobileAuthService: authService,
+                listWalletFiles: () async => <WalletFileEntry>[
+                  WalletFileEntry(
+                    path: activePath,
+                    fileName: 'Active',
+                    displayName: 'Active',
+                    baseAddress: addr1,
+                    isHardwareWallet: false,
+                  ),
+                  WalletFileEntry(
+                    path: removePath,
+                    fileName: 'ToRemove',
+                    displayName: 'ToRemove',
+                    baseAddress: addr2,
+                    isHardwareWallet: false,
+                  ),
+                ],
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: scaleNotifier,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder manageWallets = find.byKey(
+          const Key('mobile_settings_manage_wallets_tile'),
+        );
+        await tester.scrollUntilVisible(
+          manageWallets,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(manageWallets);
+        await tester.pumpAndSettle();
+        await tester.tap(manageWallets);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('mobile_wallet_remove_ToRemove')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField).last, 'RemovePass1!');
+        await tester.pump();
+        await tester.tap(find.text('Remove wallet'));
+        for (int i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+          if (!File(removePath).existsSync() &&
+              authService.clearedWalletPaths.contains(removePath)) {
+            break;
+          }
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(File(removePath).existsSync(), isFalse);
+        expect(authService.clearedWalletPaths, contains(removePath));
       },
     );
   });

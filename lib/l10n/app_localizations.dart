@@ -1612,6 +1612,12 @@ abstract class AppLocalizations {
   /// **'This option will delete the wallet cache and close the application'**
   String get deleteWalletCacheAndCloseApp;
 
+  /// No description provided for @deleteWalletCacheAndRestartApp.
+  ///
+  /// In en, this message translates to:
+  /// **'This option will delete the wallet cache and restart the application'**
+  String get deleteWalletCacheAndRestartApp;
+
   /// No description provided for @deletesEncryptedWalletFileFromComputer.
   ///
   /// In en, this message translates to:

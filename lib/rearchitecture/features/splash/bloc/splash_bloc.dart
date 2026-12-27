@@ -33,6 +33,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? stopHtlcSwapSync,
     Future<void> Function()? closeHtlcSwapStorage,
     Future<void> Function()? closeHive,
+    Future<void> Function()? reopenSharedPrefs,
     Future<void> Function(String boxName)? deleteCacheBox,
     Future<void> Function()? deleteWeb3Cache,
     Future<void> Function()? deleteHtlcDatabase,
@@ -71,6 +72,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _closeHtlcSwapStorage =
            closeHtlcSwapStorage ?? _defaultCloseHtlcSwapStorage,
        _closeHive = closeHive ?? Hive.close,
+       _reopenSharedPrefs = reopenSharedPrefs ?? _defaultReopenSharedPrefs,
        _deleteCacheBox = deleteCacheBox ?? Hive.deleteBoxFromDisk,
        _deleteWeb3CacheOverride = deleteWeb3Cache,
        _deleteHtlcDatabaseOverride = deleteHtlcDatabase,
@@ -113,6 +115,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _stopHtlcSwapSync;
   final Future<void> Function() _closeHtlcSwapStorage;
   final Future<void> Function() _closeHive;
+  final Future<void> Function() _reopenSharedPrefs;
   final Future<void> Function(String boxName) _deleteCacheBox;
   final Future<void> Function()? _deleteWeb3CacheOverride;
   final Future<void> Function()? _deleteHtlcDatabaseOverride;
@@ -182,11 +185,27 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
             ),
           );
         case SplashFlow.deleteCache:
-          clearingWalletData = true;
-          await _deleteCacheOnly();
-          clearingWalletData = false;
-          emit(const SplashCacheDeleted());
-          _exitApp();
+          final PlatformCapabilities caps =
+              _capabilities ?? platformCapabilities;
+          if (caps.isMobile) {
+            _setWalletInitIncomplete();
+            await _clearLastNotification();
+            await _stopWebSocketClient();
+            _clearAutoReceivePool();
+            await _clearSharedWalletState();
+            clearingWalletData = true;
+            await _deleteCacheOnly();
+            await _reopenSharedPrefs();
+            clearingWalletData = false;
+            await event.initApp();
+            emit(SplashNavigateTo(_resolveDestination()));
+          } else {
+            clearingWalletData = true;
+            await _deleteCacheOnly();
+            clearingWalletData = false;
+            emit(const SplashCacheDeleted());
+            _exitApp();
+          }
         case SplashFlow.resetWallet:
           await _resetWallet(
             event.initApp,
@@ -1302,6 +1321,10 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
 
   static String? _defaultGetSelectedNode() =>
       sharedPrefsService?.get(kSelectedNodeKey) as String?;
+
+  static Future<void> _defaultReopenSharedPrefs() async {
+    await sharedPrefsService?.checkIfBoxIsOpen();
+  }
 
   static void _defaultExitApp() {
     unawaited(() async {
