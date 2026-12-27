@@ -426,6 +426,54 @@ void main() {
     );
 
     test(
+      'rejects loopback ws://localhost and ws://[::1] saved nodes and never '
+      'falls back to plaintext ws:// candidates',
+      () async {
+        for (final String insecureSaved in <String>[
+          'ws://localhost:35998',
+          'ws://[::1]:35998',
+          'ws://127.0.0.1:45998',
+        ]) {
+          final _InMemorySharedPrefsService prefs =
+              _InMemorySharedPrefsService()
+                ..store[kSelectedNodeKey] = insecureSaved;
+          final DefaultMobileAutoNodeConnector connector =
+              DefaultMobileAutoNodeConnector(
+                capabilities: const RuntimePlatformCapabilities.android(),
+                prefsProvider: () => prefs,
+                communityNodes: const <String>[
+                  'ws://localhost:35998',
+                  'ws://[::1]:35998',
+                  'wss://secure.zenon.example:35998',
+                ],
+                reconnectWebSocket: () async {},
+              );
+
+          final String? selected = await connector.ensureDefaultNodeSelected();
+          expect(selected, 'wss://secure.zenon.example:35998');
+          expect(prefs.store[kSelectedNodeKey], selected);
+        }
+
+        // When only plaintext candidates exist, returns null rather than
+        // falling back to an unencrypted node.
+        kCurrentNode = 'ws://localhost:35998';
+        final _InMemorySharedPrefsService emptyPrefs =
+            _InMemorySharedPrefsService();
+        final DefaultMobileAutoNodeConnector plaintextOnly =
+            DefaultMobileAutoNodeConnector(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              prefsProvider: () => emptyPrefs,
+              communityNodes: const <String>[
+                'ws://localhost:35998',
+                'ws://[::1]:35998',
+              ],
+              reconnectWebSocket: () async {},
+            );
+        expect(await plaintextOnly.ensureDefaultNodeSelected(), isNull);
+      },
+    );
+
+    test(
       'merges partial global community nodes with kDefaultPublicCommunityNodes '
       'when no explicit communityNodes override is injected',
       () async {

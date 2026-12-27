@@ -1985,6 +1985,7 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                       FusePlasmaRequested(
                         beneficiaryAddress: widget.address.toString(),
                         amount: amountText.extractDecimals(kQsrCoin.decimals),
+                        fromAddress: widget.address,
                       ),
                     );
                   }

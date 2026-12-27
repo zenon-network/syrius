@@ -5,6 +5,7 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform_capabilities.dart';
+import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 
@@ -105,13 +106,40 @@ abstract interface class SecureCredentialStore {
   Future<void> delete({required String key});
 }
 
+/// Optional capability interface for [SecureCredentialStore] implementations
+/// backed by OS biometric-bound hardware storage (Android KeyStore
+/// `BiometricPrompt` / iOS Keychain `biometryCurrentSet`).
+///
+/// Allows [DefaultMobileAuthService] to avoid redundant `local_auth` prompts
+/// when the underlying OS storage operation already enforces a native
+/// hardware-backed biometric prompt, and to avoid waking cold Android
+/// `BiometricPrompt` initialization on non-interactive `containsKey`/`delete`
+/// probes.
+abstract interface class OsBiometricCredentialStore
+    implements SecureCredentialStore {
+  /// Whether `read()` already enforces a native OS biometric prompt.
+  bool get promptsOsBiometricOnRead;
+
+  /// Whether `write()` already enforces a native OS biometric prompt.
+  bool get promptsOsBiometricOnWrite;
+
+  /// Whether `containsKey()` / `delete()` would trigger a native OS biometric
+  /// prompt (for example, Android `flutter_secure_storage` v10 cold-start
+  /// cipher initialization).
+  bool get promptsOsBiometricOnContainsKey;
+}
+
 /// Default [SecureCredentialStore] backed by `flutter_secure_storage` using
 /// OS biometric-bound Android KeyStore AES-GCM (`enforceBiometrics: true`) and
 /// non-synchronizable iOS Keychain items bound to `biometryCurrentSet`.
-final class FlutterSecureCredentialStore implements SecureCredentialStore {
+final class FlutterSecureCredentialStore implements OsBiometricCredentialStore {
   /// Creates a [FlutterSecureCredentialStore].
-  FlutterSecureCredentialStore({FlutterSecureStorage? storage})
-    : _storage = storage ?? defaultBiometricSecureStorage;
+  FlutterSecureCredentialStore({
+    FlutterSecureStorage? storage,
+    PlatformCapabilities? capabilities,
+  }) : _storage = storage ?? defaultBiometricSecureStorage,
+       // ignore: prefer_initializing_formals, public parameter name
+       _capabilities = capabilities;
 
   /// Default OS biometric-bound [AndroidOptions] for wallet unlock storage.
   static const AndroidOptions defaultAndroidOptions = AndroidOptions.biometric(
@@ -131,6 +159,15 @@ final class FlutterSecureCredentialStore implements SecureCredentialStore {
     ],
   );
 
+  /// Non-interactive [IOSOptions] used for `containsKey` and `delete` queries
+  /// so checking toggle state or cleaning up a Keychain entry never pops an
+  /// unexpected Face ID / Touch ID sheet (`kSecUseAuthenticationUIFail` =
+  /// `"u_OpF"`).
+  static const IOSOptions nonInteractiveIOSOptions = IOSOptions(
+    accessibility: KeychainAccessibility.passcode,
+    authenticationUIBehavior: 'u_OpF',
+  );
+
   /// Default [FlutterSecureStorage] configured with hardware-backed,
   /// OS biometric-bound options on both iOS and Android.
   static const FlutterSecureStorage defaultBiometricSecureStorage =
@@ -140,20 +177,60 @@ final class FlutterSecureCredentialStore implements SecureCredentialStore {
       );
 
   final FlutterSecureStorage _storage;
+  final PlatformCapabilities? _capabilities;
+  bool _androidStorageUnlockedInProcess = false;
+
+  PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
   @override
-  Future<bool> containsKey({required String key}) =>
-      _storage.containsKey(key: key);
+  bool get promptsOsBiometricOnRead =>
+      _caps.isIOS || (_caps.isAndroid && !_androidStorageUnlockedInProcess);
 
   @override
-  Future<String?> read({required String key}) => _storage.read(key: key);
+  bool get promptsOsBiometricOnWrite =>
+      _caps.isAndroid && !_androidStorageUnlockedInProcess;
 
   @override
-  Future<void> write({required String key, required String value}) =>
-      _storage.write(key: key, value: value);
+  bool get promptsOsBiometricOnContainsKey =>
+      _caps.isAndroid && !_androidStorageUnlockedInProcess;
 
   @override
-  Future<void> delete({required String key}) => _storage.delete(key: key);
+  Future<bool> containsKey({required String key}) => _storage.containsKey(
+    key: key,
+    iOptions: _caps.isIOS ? nonInteractiveIOSOptions : null,
+  );
+
+  @override
+  Future<String?> read({required String key}) async {
+    final String? value = await _storage.read(key: key);
+    if (_caps.isAndroid) {
+      _androidStorageUnlockedInProcess = true;
+    }
+    return value;
+  }
+
+  @override
+  Future<void> write({required String key, required String value}) async {
+    if (_caps.isIOS) {
+      // Remove any existing item non-interactively before SecItemAdd so
+      // re-enrolling does not trigger an extra Keychain update prompt.
+      try {
+        await _storage.delete(key: key, iOptions: nonInteractiveIOSOptions);
+      } on Object {
+        // Best-effort pre-delete; proceed to write.
+      }
+    }
+    await _storage.write(key: key, value: value);
+    if (_caps.isAndroid) {
+      _androidStorageUnlockedInProcess = true;
+    }
+  }
+
+  @override
+  Future<void> delete({required String key}) => _storage.delete(
+    key: key,
+    iOptions: _caps.isIOS ? nonInteractiveIOSOptions : null,
+  );
 }
 
 /// Manages optional biometric wallet unlock backed by OS secure storage.
@@ -200,18 +277,79 @@ final class DefaultMobileAuthService implements MobileAuthService {
     SecureCredentialStore? credentialStore,
     this._storageKey = kMobileBiometricCredentialStorageKey,
     String? Function()? walletPathProvider,
+    SharedPrefsService? Function()? prefsProvider,
   }) : _authenticator = authenticator ?? LocalAuthBiometricAuthenticator(),
-       _credentialStore = credentialStore ?? FlutterSecureCredentialStore(),
-       _walletPathProvider = walletPathProvider ?? _defaultWalletPathProvider;
+       _credentialStore =
+           credentialStore ??
+           FlutterSecureCredentialStore(capabilities: _capabilities),
+       _walletPathProvider = walletPathProvider ?? _defaultWalletPathProvider,
+       _prefsProvider = prefsProvider ?? _defaultPrefsProvider,
+       _hasExplicitPrefsProvider = prefsProvider != null;
 
   final PlatformCapabilities? _capabilities;
   final BiometricAuthenticator _authenticator;
   final SecureCredentialStore _credentialStore;
   final String _storageKey;
   final String? Function() _walletPathProvider;
+  final SharedPrefsService? Function() _prefsProvider;
+  final bool _hasExplicitPrefsProvider;
   final Logger _logger = Logger('MobileAuthService');
 
   static String? _defaultWalletPathProvider() => kWalletPath;
+
+  static SharedPrefsService? _defaultPrefsProvider() => sharedPrefsService;
+
+  OsBiometricCredentialStore? get _osBiometricStore {
+    final SecureCredentialStore store = _credentialStore;
+    return store is OsBiometricCredentialStore ? store : null;
+  }
+
+  SharedPrefsService? _activePrefs() {
+    if (!_hasExplicitPrefsProvider && _osBiometricStore == null) {
+      return null;
+    }
+    try {
+      return _prefsProvider();
+    } on Object {
+      return null;
+    }
+  }
+
+  String _enrollmentHintKey([String? walletPathOverride]) =>
+      '${_resolvedStorageKey(walletPathOverride)}_enrolled';
+
+  bool? _readEnrollmentHint([String? walletPathOverride]) {
+    final SharedPrefsService? prefs = _activePrefs();
+    if (prefs == null) {
+      return null;
+    }
+    try {
+      final dynamic raw = prefs.get(_enrollmentHintKey(walletPathOverride));
+      return raw is bool ? raw : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _writeEnrollmentHint(
+    bool enrolled, [
+    String? walletPathOverride,
+  ]) async {
+    final SharedPrefsService? prefs = _activePrefs();
+    if (prefs == null) {
+      return;
+    }
+    try {
+      await prefs.put(_enrollmentHintKey(walletPathOverride), enrolled);
+    } on Object catch (error, stackTrace) {
+      _logger.log(
+        Level.WARNING,
+        'Failed to persist biometric enrollment hint',
+        error,
+        stackTrace,
+      );
+    }
+  }
 
   static const Set<String> _credentialInvalidatedErrorCodes = <String>{
     'KeyPermanentlyInvalidatedException',
@@ -242,6 +380,15 @@ final class DefaultMobileAuthService implements MobileAuthService {
     'errSecUserCanceled',
     '-128',
   };
+
+  /// Matches Android `BiometricPrompt` cancellation error codes surfaced by
+  /// `flutter_secure_storage` (`ERROR_CANCELED = 5`,
+  /// `ERROR_USER_CANCELED = 10`, `ERROR_NEGATIVE_BUTTON = 13`) across all OS
+  /// locales.
+  static final RegExp _androidBiometricPromptCancelPattern = RegExp(
+    r'biometric authentication error \[(?:5|10|13)\]',
+    caseSensitive: false,
+  );
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
@@ -296,9 +443,25 @@ final class DefaultMobileAuthService implements MobileAuthService {
     if (!_caps.supportsBiometricUnlock) {
       return false;
     }
+    final bool? enrollmentHint = _readEnrollmentHint();
+    if (enrollmentHint == false) {
+      return false;
+    }
+    final OsBiometricCredentialStore? osStore = _osBiometricStore;
+    if (osStore != null &&
+        osStore.promptsOsBiometricOnContainsKey &&
+        _activePrefs() != null) {
+      // Avoid waking cold Android KeyStore BiometricPrompt merely to read a
+      // UI toggle or lock-screen button state.
+      return enrollmentHint == true;
+    }
     try {
       final String scopedKey = _resolvedStorageKey();
-      return await _credentialStore.containsKey(key: scopedKey);
+      final bool exists = await _credentialStore.containsKey(key: scopedKey);
+      if (!exists && enrollmentHint == true) {
+        await _writeEnrollmentHint(false);
+      }
+      return exists;
     } on PlatformException catch (error, stackTrace) {
       _logger.log(
         Level.WARNING,
@@ -330,11 +493,15 @@ final class DefaultMobileAuthService implements MobileAuthService {
       return false;
     }
     try {
-      final bool authenticated = await _authenticator.authenticate(
-        localizedReason: localizedReason,
-      );
-      if (!authenticated) {
-        return false;
+      final bool storePromptsOnWrite =
+          _osBiometricStore?.promptsOsBiometricOnWrite ?? false;
+      if (!storePromptsOnWrite) {
+        final bool authenticated = await _authenticator.authenticate(
+          localizedReason: localizedReason,
+        );
+        if (!authenticated) {
+          return false;
+        }
       }
       final String scopedKey = _resolvedStorageKey();
       await _credentialStore.write(key: scopedKey, value: password);
@@ -346,6 +513,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
           // Best-effort legacy key cleanup.
         }
       }
+      await _writeEnrollmentHint(true);
       return true;
     } on Object catch (error, stackTrace) {
       _logger.log(
@@ -365,6 +533,17 @@ final class DefaultMobileAuthService implements MobileAuthService {
   Future<void> clearStoredCredential({String? walletPath}) async {
     if (!_caps.supportsBiometricUnlock) {
       return;
+    }
+    final OsBiometricCredentialStore? osStore = _osBiometricStore;
+    if (osStore != null &&
+        osStore.promptsOsBiometricOnContainsKey &&
+        _activePrefs() != null) {
+      final bool? scopedHint = _readEnrollmentHint(walletPath);
+      final bool? legacyHint = _readEnrollmentHint('');
+      if (scopedHint != true && legacyHint != true) {
+        await _writeEnrollmentHint(false, walletPath);
+        return;
+      }
     }
     final Set<String> keysToDelete = <String>{
       _resolvedStorageKey(walletPath),
@@ -388,6 +567,10 @@ final class DefaultMobileAuthService implements MobileAuthService {
     }
     if (firstError != null) {
       Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
+    await _writeEnrollmentHint(false, walletPath);
+    if (_resolvedStorageKey(walletPath) != _storageKey) {
+      await _writeEnrollmentHint(false, '');
     }
   }
 
@@ -416,18 +599,32 @@ final class DefaultMobileAuthService implements MobileAuthService {
       }
 
       final String scopedKey = _resolvedStorageKey();
-      final bool hasStoredCredential = await _credentialStore.containsKey(
-        key: scopedKey,
-      );
-      if (!hasStoredCredential) {
-        return const BiometricAuthInvalidated();
+      final OsBiometricCredentialStore? osStore = _osBiometricStore;
+      if (osStore != null &&
+          osStore.promptsOsBiometricOnContainsKey &&
+          _activePrefs() != null) {
+        if (_readEnrollmentHint() != true) {
+          return const BiometricAuthInvalidated();
+        }
+      } else {
+        final bool hasStoredCredential = await _credentialStore.containsKey(
+          key: scopedKey,
+        );
+        if (!hasStoredCredential) {
+          await _writeEnrollmentHint(false);
+          return const BiometricAuthInvalidated();
+        }
       }
 
-      final bool authenticated = await _authenticator.authenticate(
-        localizedReason: localizedReason,
-      );
-      if (!authenticated) {
-        return const BiometricAuthCancelled();
+      final bool storePromptsOnRead =
+          osStore?.promptsOsBiometricOnRead ?? false;
+      if (!storePromptsOnRead) {
+        final bool authenticated = await _authenticator.authenticate(
+          localizedReason: localizedReason,
+        );
+        if (!authenticated) {
+          return const BiometricAuthCancelled();
+        }
       }
 
       final String? storedPassword = await _credentialStore.read(
@@ -470,7 +667,8 @@ final class DefaultMobileAuthService implements MobileAuthService {
       return true;
     }
     final String lowerMessage = (error.message ?? '').toLowerCase();
-    return lowerMessage.contains('cancel');
+    return lowerMessage.contains('cancel') ||
+        _androidBiometricPromptCancelPattern.hasMatch(lowerMessage);
   }
 
   bool _isCredentialInvalidatedError(PlatformException error) {

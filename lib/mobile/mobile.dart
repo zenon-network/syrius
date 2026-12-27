@@ -3,6 +3,7 @@ export 'mobile_qr_parser.dart';
 export 'views/mobile_activity_tab.dart';
 export 'views/mobile_earn_tab.dart';
 export 'views/mobile_node_management_screen.dart';
+export 'views/mobile_notification_overlay.dart';
 export 'views/mobile_qr_scanner_screen.dart';
 export 'views/mobile_receive_sheet.dart';
 export 'views/mobile_send_sheet.dart';

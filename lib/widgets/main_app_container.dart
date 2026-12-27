@@ -129,6 +129,16 @@ void requestInitialTransactionsForAddress(
       pendingTransactionsBloc.add(eventFor(pendingTransactionsBloc));
     }
   }
+  if (sl.isRegistered<PlasmaStatsBloc>()) {
+    final PlasmaStatsBloc plasmaStatsBloc = sl.get<PlasmaStatsBloc>();
+    if (!plasmaStatsBloc.isClosed) {
+      plasmaStatsBloc.add(
+        reset || plasmaStatsBloc.isWalletResetDormant
+            ? const InfiniteListRefreshRequested()
+            : const InfiniteListRequested(),
+      );
+    }
+  }
 }
 
 /// Returns the platform-appropriate shortcut activator for toggling balance
@@ -999,6 +1009,7 @@ class MainAppContainer extends StatefulWidget {
     this.redirectedFromWalletSuccess = false,
     @visibleForTesting this.autoLockElapsed,
     @visibleForTesting this.htlcCheckTimeout,
+    @visibleForTesting this.mobileResumeNow,
   });
 
   /// Whether navigation arrived immediately after wallet onboarding succeeded.
@@ -1012,6 +1023,11 @@ class MainAppContainer extends StatefulWidget {
   /// Optional timeout override for the auto-lock HTLC swap check.
   @visibleForTesting
   final Duration? htlcCheckTimeout;
+
+  /// Optional wall-clock override for deterministic mobile background-resume
+  /// auto-lock testing.
+  @visibleForTesting
+  final DateTime Function()? mobileResumeNow;
 
   /// Named route identifier for [MainAppContainer].
   static const String route = 'main-app-container';
@@ -1125,16 +1141,17 @@ class _MainAppContainerState extends State<MainAppContainer>
     if (!_capabilities.isMobile) {
       return;
     }
+    final DateTime now = (widget.mobileResumeNow ?? DateTime.now)();
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      _backgroundedAt ??= DateTime.now();
+      _backgroundedAt ??= now;
       if (!_hasBackgroundResumeHold && !_isWalletLocked()) {
         _hasBackgroundResumeHold = true;
         _privacyScreenService.markResumeEvaluationPending();
       }
     } else if (state == AppLifecycleState.resumed) {
       final DateTime? backgroundedAt = _backgroundedAt;
-      final DateTime resumedAt = DateTime.now();
+      final DateTime resumedAt = now;
       _backgroundedAt = null;
       bool acquiredHold = _hasBackgroundResumeHold;
       _hasBackgroundResumeHold = false;
@@ -1173,9 +1190,22 @@ class _MainAppContainerState extends State<MainAppContainer>
       final int autoLockMinutes = effectiveMobileAutoLockMinutes(
         kAutoLockWalletMinutes,
       );
-      final bool hasActiveIncomingSwaps =
-          sl.isRegistered<HtlcSwapSyncService>() &&
-          await sl<HtlcSwapSyncService>().hasActiveIncomingSwaps();
+      bool hasActiveIncomingSwaps = false;
+      if (sl.isRegistered<HtlcSwapSyncService>()) {
+        try {
+          hasActiveIncomingSwaps = await sl<HtlcSwapSyncService>()
+              .hasActiveIncomingSwaps()
+              .timeout(widget.htlcCheckTimeout ?? _defaultHtlcCheckTimeout);
+        } on Object catch (error, stackTrace) {
+          Logger('MainAppContainer').log(
+            Level.WARNING,
+            'Mobile resume HTLC swap check failed or timed out; '
+            'failing closed to lock',
+            error,
+            stackTrace,
+          );
+        }
+      }
       if (!mounted) {
         return;
       }
@@ -1700,6 +1730,12 @@ class _MainAppContainerState extends State<MainAppContainer>
           addresses: kDefaultAddressList.whereType<String>().toList(),
         ),
       );
+    }
+    if (sl.isRegistered<PlasmaStatsBloc>() && kDefaultAddressList.isNotEmpty) {
+      final PlasmaStatsBloc plasmaBloc = sl<PlasmaStatsBloc>();
+      if (!plasmaBloc.isClosed) {
+        plasmaBloc.add(const InfiniteListRefreshRequested());
+      }
     }
   }
 

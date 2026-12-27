@@ -72,6 +72,68 @@ class _InMemoryCredentialStore implements SecureCredentialStore {
   }
 }
 
+class _FakeOsBiometricCredentialStore extends _InMemoryCredentialStore
+    implements OsBiometricCredentialStore {
+  _FakeOsBiometricCredentialStore({
+    required this.isAndroid,
+    required this.isIOS,
+  });
+
+  final bool isAndroid;
+  final bool isIOS;
+  bool androidUnlockedInProcess = false;
+  int containsKeyCalls = 0;
+  int writeCalls = 0;
+
+  @override
+  bool get promptsOsBiometricOnRead =>
+      isIOS || (isAndroid && !androidUnlockedInProcess);
+
+  @override
+  bool get promptsOsBiometricOnWrite => isAndroid && !androidUnlockedInProcess;
+
+  @override
+  bool get promptsOsBiometricOnContainsKey =>
+      isAndroid && !androidUnlockedInProcess;
+
+  @override
+  Future<bool> containsKey({required String key}) {
+    containsKeyCalls += 1;
+    return super.containsKey(key: key);
+  }
+
+  @override
+  Future<String?> read({required String key}) async {
+    final String? value = await super.read(key: key);
+    if (isAndroid) {
+      androidUnlockedInProcess = true;
+    }
+    return value;
+  }
+
+  @override
+  Future<void> write({required String key, required String value}) async {
+    writeCalls += 1;
+    await super.write(key: key, value: value);
+    if (isAndroid) {
+      androidUnlockedInProcess = true;
+    }
+  }
+}
+
+class _InMemoryPrefs extends Fake implements SharedPrefsService {
+  final Map<String, dynamic> data = <String, dynamic>{};
+
+  @override
+  dynamic get(String key, {dynamic defaultValue}) =>
+      data.containsKey(key) ? data[key] : defaultValue;
+
+  @override
+  Future<void> put(String key, dynamic value) async {
+    data[key] = value;
+  }
+}
+
 class _StatefulProbe extends StatefulWidget {
   const _StatefulProbe();
 
@@ -584,6 +646,146 @@ void main() {
         expect(await service.isBiometricUnlockEnabled(), isFalse);
         activeWalletPath = '/app/wallets/wallet_b';
         expect(await service.isBiometricUnlockEnabled(), isTrue);
+      },
+    );
+
+    test(
+      'avoids double Face ID prompt on iOS and uses non-interactive iOS '
+      'Keychain options for containsKey/delete',
+      () async {
+        const IOSOptions nonInteractive =
+            FlutterSecureCredentialStore.nonInteractiveIOSOptions;
+        expect(nonInteractive.accessibility, KeychainAccessibility.passcode);
+        expect(nonInteractive.accessControlFlags, isEmpty);
+        expect(nonInteractive.authenticationUIBehavior, 'u_OpF');
+
+        int localAuthCalls = 0;
+        final _FakeBiometricAuthenticator iosAuth =
+            _FakeBiometricAuthenticator()..onAuthenticate = (_) async {
+              localAuthCalls += 1;
+              return true;
+            };
+        final _FakeOsBiometricCredentialStore iosStore =
+            _FakeOsBiometricCredentialStore(isAndroid: false, isIOS: true);
+        final _InMemoryPrefs prefs = _InMemoryPrefs();
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          authenticator: iosAuth,
+          credentialStore: iosStore,
+          walletPathProvider: () => '/app/wallets/main',
+          prefsProvider: () => prefs,
+        );
+
+        // Enable calls local_auth once (SecItemAdd does not prompt on iOS).
+        expect(
+          await service.enableBiometricUnlock(
+            password: 'IosPassword1!',
+            localizedReason: 'Enable Face ID',
+          ),
+          isTrue,
+        );
+        expect(localAuthCalls, 1);
+
+        // Unlock reads directly from iOS Keychain (biometryCurrentSet enforces
+        // Face ID natively) without triggering a redundant local_auth prompt.
+        final BiometricAuthResult result = await service
+            .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+        expect(
+          result,
+          isA<BiometricAuthSuccess>().having(
+            (BiometricAuthSuccess s) => s.password,
+            'password',
+            'IosPassword1!',
+          ),
+        );
+        expect(localAuthCalls, 1);
+      },
+    );
+
+    test(
+      'avoids unsolicited cold Android BiometricPrompt on containsKey/delete, '
+      'uses single prompt on cold vs warm unlock, and maps Android cancel '
+      'codes [5]/[10]/[13]',
+      () async {
+        int localAuthCalls = 0;
+        final _FakeBiometricAuthenticator androidAuth =
+            _FakeBiometricAuthenticator()..onAuthenticate = (_) async {
+              localAuthCalls += 1;
+              return true;
+            };
+        final _FakeOsBiometricCredentialStore coldStore =
+            _FakeOsBiometricCredentialStore(isAndroid: true, isIOS: false);
+        final _InMemoryPrefs prefs = _InMemoryPrefs();
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          authenticator: androidAuth,
+          credentialStore: coldStore,
+          walletPathProvider: () => '/app/wallets/main',
+          prefsProvider: () => prefs,
+        );
+
+        // Cold check & clear before enrollment must not wake Android KeyStore.
+        expect(await service.isBiometricUnlockEnabled(), isFalse);
+        await service.clearStoredCredential();
+        expect(coldStore.containsKeyCalls, 0);
+        expect(coldStore.deleteCalls, 0);
+        expect(localAuthCalls, 0);
+
+        // Cold enable lets Android KeyStore BiometricPrompt authenticate write
+        // directly (1 prompt instead of 2).
+        expect(
+          await service.enableBiometricUnlock(
+            password: 'AndroidPassword1!',
+            localizedReason: 'Enable Biometrics',
+          ),
+          isTrue,
+        );
+        expect(localAuthCalls, 0);
+        expect(coldStore.writeCalls, 1);
+        expect(await service.isBiometricUnlockEnabled(), isTrue);
+
+        // Warm unlock in the same process invokes local_auth once because
+        // Android FlutterSecureStorage caches its unlocked cipher per process.
+        final BiometricAuthResult warmResult = await service
+            .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+        expect(
+          warmResult,
+          isA<BiometricAuthSuccess>().having(
+            (BiometricAuthSuccess s) => s.password,
+            'password',
+            'AndroidPassword1!',
+          ),
+        );
+        expect(localAuthCalls, 1);
+
+        // Simulate a cold restart: store is locked again while enrollment hint
+        // remains true. Checking enabled status does not wake KeyStore; unlock
+        // triggers only the single OS KeyStore BiometricPrompt.
+        coldStore
+          ..androidUnlockedInProcess = false
+          ..containsKeyCalls = 0;
+        expect(await service.isBiometricUnlockEnabled(), isTrue);
+        expect(coldStore.containsKeyCalls, 0);
+        final BiometricAuthResult coldResult = await service
+            .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+        expect(coldResult, isA<BiometricAuthSuccess>());
+        expect(localAuthCalls, 1);
+
+        // Localized Android BiometricPrompt error codes [5], [10], [13] must
+        // map to BiometricAuthCancelled without wiping credentials.
+        for (final String code in <String>['5', '10', '13']) {
+          coldStore
+            ..androidUnlockedInProcess = false
+            ..onRead = (_) async => throw PlatformException(
+              code: 'Exception encountered',
+              message:
+                  'Biometric authentication error [$code]: Passwort nutzen',
+            );
+          final BiometricAuthResult cancelled = await service
+              .authenticateAndRetrievePassword(localizedReason: 'Unlock');
+          expect(cancelled, isA<BiometricAuthCancelled>());
+          expect(coldStore.isEmpty, isFalse);
+        }
       },
     );
   });

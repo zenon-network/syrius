@@ -1005,6 +1005,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     if (sl.isRegistered<MultipleBalanceBloc>()) {
       resets.add(sl<MultipleBalanceBloc>().resetForWalletReset());
     }
+    if (sl.isRegistered<PlasmaStatsBloc>()) {
+      resets.add(sl<PlasmaStatsBloc>().resetForWalletReset());
+    }
     await Future.wait(resets);
   }
 

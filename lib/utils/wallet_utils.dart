@@ -12,10 +12,13 @@ import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/auto_receive_tx/cubit/auto_receive_tx_worker.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/latest_transactions/latest_transactions.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/lock/bloc/wallet_unlock_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/multiple_balance/multiple_balance.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/data/htlc_swap_local_storage_api.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/services/htlc_swap_sync_service.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/pending_transactions/pending_transactions.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/plasma_stats/plasma_stats.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/wallet_backup_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
@@ -505,7 +508,7 @@ class WalletUtils {
           stopHtlcSwapSync: stopHtlcSwapSync,
           closeHtlcSwapStorage: closeHtlcSwapStorage,
         );
-        _safeClearCachedBalances();
+        await _safeClearCachedWalletBlocs();
       }
     } else {
       final WalletFile? activeWalletFile = kWalletFile;
@@ -605,18 +608,64 @@ class WalletUtils {
     }
   }
 
-  static void _safeClearCachedBalances() {
+  static Future<void> _safeClearCachedWalletBlocs() async {
     try {
       if (sl.isRegistered<MultipleBalanceBloc>()) {
         final MultipleBalanceBloc balanceBloc = sl<MultipleBalanceBloc>();
         if (!balanceBloc.isClosed) {
-          balanceBloc.add(const MultipleBalanceFetch(addresses: <String>[]));
+          await balanceBloc.resetForWalletReset();
         }
       }
     } on Object catch (error, stackTrace) {
       Logger('WalletUtils').log(
         Level.WARNING,
         'Failed to clear cached wallet balances',
+        error,
+        stackTrace,
+      );
+    }
+    try {
+      if (sl.isRegistered<LatestTransactionsBloc>()) {
+        final LatestTransactionsBloc latestBloc = sl<LatestTransactionsBloc>();
+        if (!latestBloc.isClosed) {
+          await latestBloc.resetForWalletReset();
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear cached latest transactions',
+        error,
+        stackTrace,
+      );
+    }
+    try {
+      if (sl.isRegistered<PendingTransactionsBloc>()) {
+        final PendingTransactionsBloc pendingBloc =
+            sl<PendingTransactionsBloc>();
+        if (!pendingBloc.isClosed) {
+          await pendingBloc.resetForWalletReset();
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear cached pending transactions',
+        error,
+        stackTrace,
+      );
+    }
+    try {
+      if (sl.isRegistered<PlasmaStatsBloc>()) {
+        final PlasmaStatsBloc plasmaBloc = sl<PlasmaStatsBloc>();
+        if (!plasmaBloc.isClosed) {
+          await plasmaBloc.resetForWalletReset();
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('WalletUtils').log(
+        Level.WARNING,
+        'Failed to clear cached plasma stats',
         error,
         stackTrace,
       );
@@ -683,7 +732,7 @@ class WalletUtils {
       } on Object {
         // Best-effort flush of previous wallet's selected address.
       }
-      _safeClearCachedBalances();
+      await _safeClearCachedWalletBlocs();
     }
     if (isDifferentWallet) {
       await _safeStopHtlcSwapSync(null);
@@ -761,7 +810,7 @@ class WalletUtils {
       } on Object {
         // Best-effort flush of previous wallet's selected address.
       }
-      _safeClearCachedBalances();
+      await _safeClearCachedWalletBlocs();
     }
     if (isDifferentWallet) {
       await _safeStopHtlcSwapSync(null);

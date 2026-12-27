@@ -9,6 +9,7 @@ import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_activity_tab.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_earn_tab.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_node_management_screen.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_notification_overlay.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_qr_scanner_screen.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_receive_sheet.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_send_sheet.dart';
@@ -18,6 +19,7 @@ import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_wallet_tab.dart'
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
+import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -103,6 +105,8 @@ class _MobileAppShellState extends State<MobileAppShell>
   late WalletNetwork _activeNetwork = widget.network;
   MobileEarnSection _earnSection = MobileEarnSection.staking;
   WalletBackupStatusCubit? _ownedBackupStatusCubit;
+  int _lastReadNotificationRevision = 0;
+  bool _notificationsSheetOpen = false;
   late MobilePrivacyScreenService _privacyScreenService =
       widget.mobilePrivacyScreenService ?? resolveMobilePrivacyScreenService();
 
@@ -174,6 +178,64 @@ class _MobileAppShellState extends State<MobileAppShell>
       return context.read<T>();
     } on Object {
       return null;
+    }
+  }
+
+  NotificationsBloc? _tryReadNotificationsBloc(BuildContext context) {
+    final NotificationsBloc? provided = _tryReadBloc<NotificationsBloc>(
+      context,
+    );
+    if (provided != null) {
+      return provided;
+    }
+    return sl.isRegistered<NotificationsBloc>()
+        ? sl<NotificationsBloc>()
+        : null;
+  }
+
+  bool _hasPendingWalletConnectApprovals() {
+    if (!sl.isRegistered<IWeb3WalletService>()) {
+      return false;
+    }
+    try {
+      final IWeb3WalletService wc = sl<IWeb3WalletService>();
+      return wc.getPendingSessionRequests().isNotEmpty ||
+          wc.getPendingSessionProposals().isNotEmpty;
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<void> _openNotificationsSheet() async {
+    if (!mounted || _notificationsSheetOpen) {
+      return;
+    }
+    final NotificationsBloc? notifBloc = _tryReadNotificationsBloc(context);
+    final int currentRev =
+        notifBloc?.state.revision ?? _lastReadNotificationRevision;
+    setState(() {
+      _lastReadNotificationRevision = currentRev;
+      _notificationsSheetOpen = true;
+    });
+    try {
+      await showMobileNotificationsSheet(
+        context: context,
+        onOpenAppsSettings: () {
+          if (mounted) {
+            NavigationUtils.push(context, const MobileWalletConnectScreen());
+          }
+        },
+      );
+    } finally {
+      if (mounted) {
+        final int afterRev =
+            _tryReadNotificationsBloc(context)?.state.revision ??
+            _lastReadNotificationRevision;
+        setState(() {
+          _lastReadNotificationRevision = afterRev;
+          _notificationsSheetOpen = false;
+        });
+      }
     }
   }
 
@@ -378,46 +440,49 @@ class _MobileAppShellState extends State<MobileAppShell>
               _buildTopBar(context, tokens),
               _buildPowBanner(context, tokens),
               Expanded(
-                child: switch (_currentIndex) {
-                  0 => MobileWalletTab(
-                    network: _activeNetwork,
-                    onSendPressed: _openSend,
-                    onReceivePressed: _openReceive,
-                    onScanQrPressed: () => unawaited(_openQrScanner()),
-                    onPlasmaPressed: _openEarnPlasma,
-                    onRefreshRequested: _handleRefreshRequested,
-                    onBackUpPressed: () => unawaited(_openGuidedBackup()),
-                    backupStatusCubit: _backupStatusCubit,
-                    backupSecurityHooks: _resolveBackupSecurityHooks(),
-                    confirmSeedBuilder: widget.confirmSeedBuilder,
-                    onSwitchWalletRequested: _handleSwitchWallet,
-                    onAddWalletPressed: _handleAddWallet,
-                    listWalletFiles: widget.listWalletFiles,
-                  ),
-                  1 => MobileActivityTab(
-                    network: _activeNetwork,
-                    onRefreshRequested: _handleRefreshRequested,
-                  ),
-                  2 => MobileEarnTab(
-                    network: _activeNetwork,
-                    initialSection: _earnSection,
-                  ),
-                  _ => MobileSettingsTab(
-                    network: _activeNetwork,
-                    onChangeAutoLockTime: widget.onChangeAutoLockTime,
-                    mobileAuthService: widget.mobileAuthService,
-                    mobilePrivacyScreenService: _privacyScreenService,
-                    backupStatusCubit: _backupStatusCubit,
-                    backupSecurityHooks: _resolveBackupSecurityHooks(),
-                    confirmSeedBuilder: widget.confirmSeedBuilder,
-                    onOpenGuidedBackup: () => unawaited(_openGuidedBackup()),
-                    onOpenNodeManagement: () =>
-                        unawaited(_openNodeManagement()),
-                    onSwitchWalletRequested: _handleSwitchWallet,
-                    onAddWalletPressed: _handleAddWallet,
-                    listWalletFiles: widget.listWalletFiles,
-                  ),
-                },
+                child: MobileNotificationOverlay(
+                  onSeeMorePressed: () => unawaited(_openNotificationsSheet()),
+                  child: switch (_currentIndex) {
+                    0 => MobileWalletTab(
+                      network: _activeNetwork,
+                      onSendPressed: _openSend,
+                      onReceivePressed: _openReceive,
+                      onScanQrPressed: () => unawaited(_openQrScanner()),
+                      onPlasmaPressed: _openEarnPlasma,
+                      onRefreshRequested: _handleRefreshRequested,
+                      onBackUpPressed: () => unawaited(_openGuidedBackup()),
+                      backupStatusCubit: _backupStatusCubit,
+                      backupSecurityHooks: _resolveBackupSecurityHooks(),
+                      confirmSeedBuilder: widget.confirmSeedBuilder,
+                      onSwitchWalletRequested: _handleSwitchWallet,
+                      onAddWalletPressed: _handleAddWallet,
+                      listWalletFiles: widget.listWalletFiles,
+                    ),
+                    1 => MobileActivityTab(
+                      network: _activeNetwork,
+                      onRefreshRequested: _handleRefreshRequested,
+                    ),
+                    2 => MobileEarnTab(
+                      network: _activeNetwork,
+                      initialSection: _earnSection,
+                    ),
+                    _ => MobileSettingsTab(
+                      network: _activeNetwork,
+                      onChangeAutoLockTime: widget.onChangeAutoLockTime,
+                      mobileAuthService: widget.mobileAuthService,
+                      mobilePrivacyScreenService: _privacyScreenService,
+                      backupStatusCubit: _backupStatusCubit,
+                      backupSecurityHooks: _resolveBackupSecurityHooks(),
+                      confirmSeedBuilder: widget.confirmSeedBuilder,
+                      onOpenGuidedBackup: () => unawaited(_openGuidedBackup()),
+                      onOpenNodeManagement: () =>
+                          unawaited(_openNodeManagement()),
+                      onSwitchWalletRequested: _handleSwitchWallet,
+                      onAddWalletPressed: _handleAddWallet,
+                      listWalletFiles: widget.listWalletFiles,
+                    ),
+                  },
+                ),
               ),
             ],
           ),
@@ -452,6 +517,7 @@ class _MobileAppShellState extends State<MobileAppShell>
               child: _buildNodeTelemetryPill(context, tokens),
             ),
           ),
+          _buildNotificationsBellButton(context, tokens),
           IconButton(
             key: const Key('mobile_shell_lock_button'),
             visualDensity: VisualDensity.compact,
@@ -466,39 +532,122 @@ class _MobileAppShellState extends State<MobileAppShell>
     );
   }
 
+  Widget _buildNotificationsBellButton(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    final NotificationsBloc? notifBloc = _tryReadNotificationsBloc(context);
+    Widget buildBell({required bool hasUnread}) {
+      return IconButton(
+        key: const Key('mobile_shell_notifications_button'),
+        visualDensity: VisualDensity.compact,
+        iconSize: 20,
+        color: hasUnread ? tokens.textPrimary : tokens.textSecondary,
+        tooltip: context.l10n.notifications,
+        onPressed: () => unawaited(_openNotificationsSheet()),
+        icon: Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Icon(
+              hasUnread
+                  ? Icons.notifications_active_outlined
+                  : Icons.notifications_none_rounded,
+            ),
+            if (hasUnread)
+              Positioned(
+                top: -1,
+                right: -1,
+                child: Container(
+                  key: const Key('mobile_shell_notifications_unread_dot'),
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: tokens.znnGreen,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: tokens.shellBackground,
+                      width: 1.5,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    if (notifBloc == null) {
+      return buildBell(hasUnread: _hasPendingWalletConnectApprovals());
+    }
+
+    return BlocBuilder<NotificationsBloc, NotificationsState>(
+      bloc: notifBloc,
+      builder: (_, NotificationsState state) {
+        final bool hasUnread =
+            !_notificationsSheetOpen &&
+            (state.revision > _lastReadNotificationRevision ||
+                _hasPendingWalletConnectApprovals());
+        return buildBell(hasUnread: hasUnread);
+      },
+    );
+  }
+
   Widget _buildNodeTelemetryPill(
     BuildContext context,
     SyriusThemeTokens tokens,
   ) {
     final NodeSyncStatusCubit? syncCubit = _tryReadSyncCubit(context);
-    if (syncCubit == null) {
-      return _nodeChip(
-        context,
-        tokens,
-        label: _activeNetwork.name,
-        tone: SyriusBadgeTone.neutral,
-      );
-    }
+    return ValueListenableBuilder<NodeConnectionSnapshot>(
+      valueListenable: NodeUtils.connectionStateListenable,
+      builder: (_, NodeConnectionSnapshot snapshot, _) {
+        final int? liveNodeChainId =
+            snapshot.connectedNodeChainId ?? kNodeChainId;
+        final int clientChainId = snapshot.clientChainId;
+        final bool chainMismatch =
+            liveNodeChainId != null && liveNodeChainId != clientChainId;
+        if (syncCubit == null) {
+          return _nodeChip(
+            context,
+            tokens,
+            label: chainMismatch
+                ? context.l10n.chainAndClientNumber(
+                    liveNodeChainId,
+                    clientChainId,
+                  )
+                : _activeNetwork.name,
+            tone: chainMismatch
+                ? SyriusBadgeTone.warning
+                : SyriusBadgeTone.neutral,
+          );
+        }
 
-    return BlocBuilder<NodeSyncStatusCubit, NodeSyncStatusState>(
-      bloc: syncCubit,
-      builder: (BuildContext context, NodeSyncStatusState state) {
-        final SyncInfo? info = state.data?.second;
-        final SyncState syncState = info?.state ?? SyncState.unknown;
-        final int height = info?.currentHeight ?? 0;
-        final SyriusBadgeTone tone = switch (state.status) {
-          TimerStatus.failure => SyriusBadgeTone.error,
-          TimerStatus.success when syncState == SyncState.syncDone =>
-            SyriusBadgeTone.success,
-          TimerStatus.success when syncState == SyncState.syncing =>
-            SyriusBadgeTone.warning,
-          TimerStatus.success when height > 0 => SyriusBadgeTone.success,
-          _ => SyriusBadgeTone.neutral,
-        };
-        final String label = height > 0
-            ? '#${_intFormat.format(height)}'
-            : _activeNetwork.name;
-        return _nodeChip(context, tokens, label: label, tone: tone);
+        return BlocBuilder<NodeSyncStatusCubit, NodeSyncStatusState>(
+          bloc: syncCubit,
+          builder: (BuildContext context, NodeSyncStatusState state) {
+            final SyncInfo? info = state.data?.second;
+            final SyncState syncState = info?.state ?? SyncState.unknown;
+            final int height = info?.currentHeight ?? 0;
+            final SyriusBadgeTone tone = switch (state.status) {
+              TimerStatus.failure => SyriusBadgeTone.error,
+              _ when chainMismatch => SyriusBadgeTone.warning,
+              TimerStatus.success when syncState == SyncState.syncDone =>
+                SyriusBadgeTone.success,
+              TimerStatus.success when syncState == SyncState.syncing =>
+                SyriusBadgeTone.warning,
+              TimerStatus.success when height > 0 => SyriusBadgeTone.success,
+              _ => SyriusBadgeTone.neutral,
+            };
+            final String label = chainMismatch
+                ? context.l10n.chainAndClientNumber(
+                    liveNodeChainId,
+                    clientChainId,
+                  )
+                : (height > 0
+                      ? '#${_intFormat.format(height)}'
+                      : _activeNetwork.name);
+            return _nodeChip(context, tokens, label: label, tone: tone);
+          },
+        );
       },
     );
   }

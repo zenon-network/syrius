@@ -1626,6 +1626,42 @@ void main() {
         await reopened.close();
       },
     );
+
+    test('posixErrnoSymbolForPlatform selects Darwin, Android Bionic, and '
+        'glibc Linux errno symbols correctly', () {
+      expect(
+        posixErrnoSymbolForPlatform(
+          isMacOS: true,
+          isIOS: false,
+          isAndroid: false,
+        ),
+        '__error',
+      );
+      expect(
+        posixErrnoSymbolForPlatform(
+          isMacOS: false,
+          isIOS: true,
+          isAndroid: false,
+        ),
+        '__error',
+      );
+      expect(
+        posixErrnoSymbolForPlatform(
+          isMacOS: false,
+          isIOS: false,
+          isAndroid: true,
+        ),
+        '__errno',
+      );
+      expect(
+        posixErrnoSymbolForPlatform(
+          isMacOS: false,
+          isIOS: false,
+          isAndroid: false,
+        ),
+        '__errno_location',
+      );
+    });
   });
 }
 
