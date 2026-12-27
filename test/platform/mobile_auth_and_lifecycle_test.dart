@@ -145,6 +145,9 @@ class _InMemoryPrefs extends Fake implements SharedPrefsService {
   Future<void> put(String key, dynamic value) async {
     data[key] = value;
   }
+
+  @override
+  Future<void> checkIfBoxIsOpen() async {}
 }
 
 class _StatefulProbe extends StatefulWidget {
@@ -1616,6 +1619,144 @@ void main() {
 
         expect(coldStore.isEmpty, isTrue);
         expect(coldStore.deleteCalls, greaterThan(0));
+      },
+    );
+
+    test(
+      'SplashBloc full wallet reset continues independent cleanup when '
+      'biometric deletion fails and preserves cold Android enrollment hint '
+      'for retry',
+      () async {
+        const String walletPath = '/app/wallets/retry_wallet';
+        final _FakeBiometricAuthenticator androidAuth =
+            _FakeBiometricAuthenticator();
+        final _FakeOsBiometricCredentialStore coldStore =
+            _FakeOsBiometricCredentialStore(isAndroid: true, isIOS: false);
+        final _InMemoryPrefs prefs = _InMemoryPrefs();
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        sharedPrefsService = prefs;
+        addTearDown(() => sharedPrefsService = previousPrefs);
+
+        String? activeWalletPath = walletPath;
+        final DefaultMobileAuthService authService = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          authenticator: androidAuth,
+          credentialStore: coldStore,
+          walletPathProvider: () => activeWalletPath,
+          prefsProvider: () => prefs,
+        );
+
+        expect(
+          await authService.enableBiometricUnlock(
+            password: 'RetryResetPassword1!',
+            localizedReason: 'Enable',
+          ),
+          isTrue,
+        );
+        expect(coldStore.isEmpty, isFalse);
+
+        // Simulate a cold Android restart where the keystore is locked and
+        // deletion throws on the first attempt (e.g. cancelled prompt).
+        coldStore.androidUnlockedInProcess = false;
+        int biometricAttempts = 0;
+        int stopHtlcCalls = 0;
+        int closeHtlcCalls = 0;
+        int deletePrefsBoxCalls = 0;
+        int deleteHtlcDbCalls = 0;
+        int deleteWeb3Calls = 0;
+
+        final SplashBloc bloc = SplashBloc(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          clearSharedWalletState: () async {},
+          stopHtlcSwapSync: () async {
+            stopHtlcCalls += 1;
+          },
+          closeHtlcSwapStorage: () async {
+            closeHtlcCalls += 1;
+          },
+          closeHive: () async {},
+          deleteCacheBox: (String boxName) async {
+            if (boxName == kSharedPrefsBox) {
+              deletePrefsBoxCalls += 1;
+              prefs.data.clear();
+            }
+          },
+          deleteWeb3Cache: () async {
+            deleteWeb3Calls += 1;
+          },
+          deleteHtlcDatabase: () async {
+            deleteHtlcDbCalls += 1;
+          },
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            activeWalletPath = null;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+          clearBiometricCredentialForWallet: (String? path) async {
+            biometricAttempts += 1;
+            if (biometricAttempts == 1) {
+              throw StateError('transient keystore error');
+            }
+            await authService.clearStoredCredential(walletPath: path);
+          },
+          getWalletPath: () => activeWalletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(bloc.close);
+
+        // Attempt 1: biometric deletion throws, but independent cleanup runs
+        // and the pending enrollment hint survives cache deletion.
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<SplashInProgress>(),
+            isA<SplashFailure>().having(
+              (SplashFailure s) => s.failedWhileClearing,
+              'failedWhileClearing',
+              isTrue,
+            ),
+          ]),
+        );
+
+        final String hintKey =
+            DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+              walletPath,
+            );
+        expect(stopHtlcCalls, 1);
+        expect(closeHtlcCalls, 1);
+        expect(deletePrefsBoxCalls, 1);
+        expect(deleteHtlcDbCalls, 1);
+        expect(deleteWeb3Calls, 1);
+        expect(prefs.get(hintKey), isTrue);
+        expect(coldStore.isEmpty, isFalse);
+
+        // Attempt 2: retry clears the cold Android credential using the
+        // preserved enrollment hint without re-running completed steps.
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<SplashInProgress>(),
+            isA<SplashNavigateTo>(),
+          ]),
+        );
+
+        expect(biometricAttempts, 2);
+        expect(coldStore.isEmpty, isTrue);
+        expect(prefs.get(hintKey), isFalse);
+        expect(deletePrefsBoxCalls, 1);
+        expect(deleteHtlcDbCalls, 1);
+        expect(deleteWeb3Calls, 1);
       },
     );
   });

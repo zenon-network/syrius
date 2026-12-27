@@ -326,8 +326,41 @@ final class DefaultMobileAuthService implements MobileAuthService {
     }
   }
 
+  /// Returns the shared-preferences key storing the biometric enrollment hint
+  /// for [walletPath] (or the legacy unscoped hint key when [walletPath] is
+  /// null or empty).
+  static String biometricEnrollmentHintKeyForWallet(
+    String? walletPath, {
+    String storageKey = kMobileBiometricCredentialStorageKey,
+  }) {
+    final String trimmed = walletPath?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return '${storageKey}_enrolled';
+    }
+    final String fileName = path.basename(trimmed);
+    if (fileName.isEmpty) {
+      return '${storageKey}_enrolled';
+    }
+    return '${storageKey}_${fileName}_enrolled';
+  }
+
+  /// Whether [key] is a wallet-scoped biometric enrollment hint preference key
+  /// (excluding the legacy unscoped hint key).
+  static bool isPerWalletBiometricEnrollmentHintKey(
+    String key, {
+    String storageKey = kMobileBiometricCredentialStorageKey,
+  }) {
+    final String legacyKey = '${storageKey}_enrolled';
+    return key != legacyKey &&
+        key.startsWith('${storageKey}_') &&
+        key.endsWith('_enrolled');
+  }
+
   String _enrollmentHintKey([String? walletPathOverride]) =>
-      '${_resolvedStorageKey(walletPathOverride)}_enrolled';
+      biometricEnrollmentHintKeyForWallet(
+        walletPathOverride ?? _walletPathProvider(),
+        storageKey: _storageKey,
+      );
 
   bool? _readEnrollmentHint([String? walletPathOverride]) {
     final SharedPrefsService? prefs = _activePrefs();

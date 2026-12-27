@@ -10,6 +10,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations_en.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/infinite_list/infinite_list_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
@@ -1179,6 +1180,18 @@ void main() {
           kSelectedNodeKey,
           'wss://node.zenonhub.io:35998',
         );
+        await sharedPrefsService!.put(
+          DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+            walletAPath,
+          ),
+          true,
+        );
+        await sharedPrefsService!.put(
+          DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+            walletBPath,
+          ),
+          true,
+        );
         final Box<dynamic> labelsBox = await Hive.openBox<dynamic>(
           kAddressLabelsBox,
         );
@@ -1245,9 +1258,25 @@ void main() {
           isNull,
         );
         expect(sharedPrefsService!.get(kSelectedNodeKey), isNull);
+        expect(
+          sharedPrefsService!.get(
+            DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+              walletAPath,
+            ),
+          ),
+          isNull,
+        );
 
         // Surviving Wallet B records remain completely intact!
         expect(backupStore.read(walletPath: walletBPath)?.isBackedUp, isFalse);
+        expect(
+          sharedPrefsService!.get(
+            DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+              walletBPath,
+            ),
+          ),
+          isTrue,
+        );
         expect(
           sharedPrefsService!.get(unlockFailedAttemptsStorageKey(walletBPath)!),
           1,
