@@ -82,6 +82,9 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   String? _scopedAddress;
   LatestTransactionsBloc? _scopedLatestBloc;
   PendingTransactionsBloc? _scopedPendingBloc;
+  StreamSubscription<AutoReceiveTxState>? _autoReceiveSubscription;
+  bool _lastWorkerRunning = false;
+  int _lastWorkerNotificationSequence = 0;
   ShellNavigationController? _shellNavigation;
   final Set<String> _receivingHashes = <String>{};
   final Map<String, BlockData?> _abiCache = <String, BlockData?>{};
@@ -143,14 +146,38 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   void _disposeScopedBlocs() {
     final LatestTransactionsBloc? latest = _scopedLatestBloc;
     final PendingTransactionsBloc? pending = _scopedPendingBloc;
+    final StreamSubscription<AutoReceiveTxState>? sub =
+        _autoReceiveSubscription;
     _scopedLatestBloc = null;
     _scopedPendingBloc = null;
+    _autoReceiveSubscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
     if (latest != null) {
       unawaited(latest.close());
     }
     if (pending != null) {
       unawaited(pending.close());
     }
+  }
+
+  void _onAutoReceiveWorkerStateChanged(AutoReceiveTxState state) {
+    final bool receivedEvent =
+        state.notificationSequence != _lastWorkerNotificationSequence ||
+        (_lastWorkerRunning && !state.isRunning);
+    _lastWorkerRunning = state.isRunning;
+    _lastWorkerNotificationSequence = state.notificationSequence;
+    if (!receivedEvent || !mounted || _allAddresses) {
+      return;
+    }
+    final String? scoped = _scopedAddress;
+    if (scoped == null || scoped.isEmpty) {
+      return;
+    }
+    final Address parsed = Address.parse(scoped);
+    _scopedPendingBloc?.add(InfiniteListRefreshRequested(address: parsed));
+    _scopedLatestBloc?.add(InfiniteListRefreshRequested(address: parsed));
   }
 
   void _syncScopedBlocsForCurrentScope() {
@@ -165,6 +192,15 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     }
     _scopedLatestBloc ??= LatestTransactionsBloc(zenon: zenon!);
     _scopedPendingBloc ??= PendingTransactionsBloc(zenon: zenon!);
+    if (_autoReceiveSubscription == null &&
+        sl.isRegistered<AutoReceiveTxWorker>()) {
+      final AutoReceiveTxWorker worker = sl<AutoReceiveTxWorker>();
+      _lastWorkerRunning = worker.state.isRunning;
+      _lastWorkerNotificationSequence = worker.state.notificationSequence;
+      _autoReceiveSubscription = worker.stream.listen(
+        _onAutoReceiveWorkerStateChanged,
+      );
+    }
   }
 
   LatestTransactionsBloc _effectiveLatestBloc(BuildContext context) =>
@@ -178,6 +214,8 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     _shellNavigation?.dashboardAllAddressesFilter.removeListener(
       _onShellAllAddressesChanged,
     );
+    unawaited(_autoReceiveSubscription?.cancel());
+    _autoReceiveSubscription = null;
     _disposeScopedBlocs();
     super.dispose();
   }
@@ -338,12 +376,13 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                 : l10n.delegation,
           );
         }
-        final bool isDelegate =
-            decoded == null ||
-            decoded.function == 'Delegate' ||
-            decoded.function == 'Undelegate';
+        final String label = switch (decoded?.function) {
+          null || 'Delegate' => l10n.delegated,
+          'Undelegate' => l10n.undelegated,
+          _ => l10n.pillar,
+        };
         return _MobileActivityMeta(
-          label: isDelegate ? l10n.delegated : l10n.pillar,
+          label: label,
           icon: Icons.layers_outlined,
           color: tokens.textSecondary,
           subtitle: pillarName != null && pillarName.isNotEmpty

@@ -2211,6 +2211,7 @@
   "unableToVerifySeedPhrase": "Unable to verify seed phrase.",
   "unavailable": "Unavailable",
   "undelegate": "UNDELEGATE",
+  "undelegated": "Undelegated",
   "unknownAddress": "Unknown address",
   "unlock": "Unlock",
   "unlockFailed": "Unlock failed",

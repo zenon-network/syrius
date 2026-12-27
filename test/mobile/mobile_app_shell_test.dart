@@ -1849,6 +1849,13 @@ void main() {
           findsOneWidget,
         );
         expect(
+          find.descendant(
+            of: find.byKey(const Key('mobile_notifications_sheet')),
+            matching: find.text('Send transaction'),
+          ),
+          findsOneWidget,
+        );
+        expect(
           find.byKey(const Key('mobile_shell_notifications_unread_dot')),
           findsNothing,
         );

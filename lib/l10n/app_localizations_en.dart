@@ -3654,6 +3654,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get undelegate => 'UNDELEGATE';
 
   @override
+  String get undelegated => 'Undelegated';
+
+  @override
   String get unknownAddress => 'Unknown address';
 
   @override

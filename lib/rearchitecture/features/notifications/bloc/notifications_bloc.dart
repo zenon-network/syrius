@@ -42,6 +42,9 @@ class NotificationsBloc extends Bloc<NotificationsEvent, NotificationsState> {
   }
 
   final NotificationsRepository _repository;
+
+  /// Repository backing persisted notification history for this bloc.
+  NotificationsRepository get repository => _repository;
   final bool Function() _isDesktopPlatformCheck;
   final bool Function() _isDesktopNotificationsEnabled;
   final DesktopNotificationPresenter _showDesktopNotification;

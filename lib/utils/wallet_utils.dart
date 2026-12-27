@@ -1091,6 +1091,16 @@ class WalletUtils {
     await WalletUnlockBloc.clearFailedAttemptsForWallet(walletPath);
   }
 
+  /// Clears the persisted per-wallet backup status record exclusively for
+  /// [walletPath].
+  static Future<void> clearBackupStatusForWallet(String? walletPath) async {
+    final String? backupKey = walletBackupStatusStorageKey(walletPath);
+    if (backupKey == null || sharedPrefsService == null) {
+      return;
+    }
+    await sharedPrefsService!.put(backupKey, null);
+  }
+
   /// Removes local per-wallet state associated with a deleted wallet at
   /// [walletPath] (and optional [baseAddress]): its per-wallet failed unlock
   /// attempt counter, and — only when no other remaining wallet file shares

@@ -6178,6 +6178,12 @@ abstract class AppLocalizations {
   /// **'UNDELEGATE'**
   String get undelegate;
 
+  /// No description provided for @undelegated.
+  ///
+  /// In en, this message translates to:
+  /// **'Undelegated'**
+  String get undelegated;
+
   /// No description provided for @unknownAddress.
   ///
   /// In en, this message translates to:

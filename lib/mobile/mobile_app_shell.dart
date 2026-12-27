@@ -302,6 +302,7 @@ class _MobileAppShellState extends State<MobileAppShell>
     try {
       await showMobileNotificationsSheet(
         context: context,
+        repository: notifBloc?.repository,
         onOpenAppsSettings: () {
           if (mounted) {
             NavigationUtils.push(context, const MobileWalletConnectScreen());

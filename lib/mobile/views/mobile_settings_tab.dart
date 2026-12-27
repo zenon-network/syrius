@@ -2046,6 +2046,7 @@ class _MobileManageWalletsSheetState extends State<_MobileManageWalletsSheet> {
   ) async {
     final bool? renamed = await showSyriusBlurredDialog<bool>(
       context: context,
+      barrierDismissible: false,
       maxWidth: 400,
       builder: (_) => _MobileRenameWalletDialog(entry: entry),
     );
@@ -2911,6 +2912,8 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
   bool _saving = false;
   String? _movedFilePath;
   WalletRenameMetadataSnapshot? _pendingMetadataSnapshot;
+  final Set<String> _pendingIntermediateCleanupPaths = <String>{};
+  bool _migrationCompletedForCurrentPath = false;
 
   @override
   void dispose() {
@@ -2945,10 +2948,15 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
     final String targetPath = p.join(dir, trimmed);
     if (p.normalize(targetPath) == p.normalize(oldPath) &&
         _movedFilePath == null &&
-        _pendingMetadataSnapshot == null) {
+        _pendingMetadataSnapshot == null &&
+        _pendingIntermediateCleanupPaths.isEmpty) {
       Navigator.of(context).pop(false);
       return;
     }
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
     final bool needsFileMove =
         p.normalize(currentFilePath) != p.normalize(targetPath);
     if (needsFileMove) {
@@ -2956,7 +2964,12 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
           FileSystemEntity.typeSync(targetPath) !=
           FileSystemEntityType.notFound;
       if (targetExists && !_isSameFile(currentFilePath, targetPath)) {
-        setState(() => _errorText = context.l10n.walletNameAlreadyExists);
+        if (mounted) {
+          setState(() {
+            _saving = false;
+            _errorText = context.l10n.walletNameAlreadyExists;
+          });
+        }
         return;
       }
       final Directory walletDir = Directory(dir);
@@ -2967,9 +2980,10 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
             if (p.basename(entity.path).toLowerCase() == targetLower &&
                 !_isSameFile(currentFilePath, entity.path)) {
               if (mounted) {
-                setState(
-                  () => _errorText = context.l10n.walletNameAlreadyExists,
-                );
+                setState(() {
+                  _saving = false;
+                  _errorText = context.l10n.walletNameAlreadyExists;
+                });
               }
               return;
             }
@@ -2982,51 +2996,79 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
     if (!mounted) {
       return;
     }
-    setState(() {
-      _saving = true;
-      _errorText = null;
-    });
-    // Capture the original metadata snapshot before moving the keystore or
-    // mutating preferences, and retain it across retries until either
-    // migration completes or full metadata + file rollback succeeds.
-    _pendingMetadataSnapshot ??= WalletUtils.snapshotRenameMetadata(oldPath);
+    final String normalizedTarget = p.normalize(targetPath);
+    final String normalizedOld = p.normalize(oldPath);
     final String? previousMovedPath = _movedFilePath;
+    final bool needsMetadataMigration =
+        !_migrationCompletedForCurrentPath || needsFileMove;
+    final String migrationSourcePath =
+        _migrationCompletedForCurrentPath && _movedFilePath != null
+        ? _movedFilePath!
+        : oldPath;
+    if (needsMetadataMigration) {
+      if (_migrationCompletedForCurrentPath && _movedFilePath != null) {
+        _pendingMetadataSnapshot = WalletUtils.snapshotRenameMetadata(
+          _movedFilePath!,
+        );
+      } else {
+        // Capture the original metadata snapshot before moving the keystore or
+        // mutating preferences, and retain it across retries until either
+        // migration completes or full metadata + file rollback succeeds.
+        _pendingMetadataSnapshot ??= WalletUtils.snapshotRenameMetadata(
+          oldPath,
+        );
+      }
+    }
     bool movedInThisAttempt = false;
     bool metadataRollbackComplete = true;
     try {
       if (needsFileMove) {
         await File(currentFilePath).rename(targetPath);
         _movedFilePath = targetPath;
+        _migrationCompletedForCurrentPath = false;
         movedInThisAttempt = true;
       }
-      await WalletUtils.migrateFailedUnlockAttemptsOnRename(
-        oldPath,
-        targetPath,
-        snapshot: _pendingMetadataSnapshot,
-        onRollbackCompleted: ({required bool rollbackComplete}) {
-          metadataRollbackComplete = rollbackComplete;
-        },
-      );
-      if (previousMovedPath != null &&
-          p.normalize(previousMovedPath) != p.normalize(targetPath) &&
-          p.normalize(previousMovedPath) != p.normalize(oldPath)) {
-        try {
-          await WalletUtils.clearFailedUnlockAttemptsForWallet(
-            previousMovedPath,
-          );
-        } on Object {
-          // Best-effort cleanup of intermediate target metadata.
+      if (needsMetadataMigration) {
+        await WalletUtils.migrateFailedUnlockAttemptsOnRename(
+          migrationSourcePath,
+          targetPath,
+          snapshot: _pendingMetadataSnapshot,
+          onRollbackCompleted: ({required bool rollbackComplete}) {
+            metadataRollbackComplete = rollbackComplete;
+          },
+        );
+        _migrationCompletedForCurrentPath = true;
+        _pendingMetadataSnapshot = null;
+      }
+      if (previousMovedPath != null) {
+        final String normalizedPrevious = p.normalize(previousMovedPath);
+        if (normalizedPrevious != normalizedTarget &&
+            normalizedPrevious != normalizedOld) {
+          _pendingIntermediateCleanupPaths.add(previousMovedPath);
         }
+      }
+      _pendingIntermediateCleanupPaths.removeWhere(
+        (String candidate) => p.normalize(candidate) == normalizedTarget,
+      );
+      for (final String stalePath in _pendingIntermediateCleanupPaths.toList(
+        growable: false,
+      )) {
+        await WalletUtils.clearFailedUnlockAttemptsForWallet(stalePath);
+        await WalletUtils.clearBackupStatusForWallet(stalePath);
+        _pendingIntermediateCleanupPaths.remove(stalePath);
       }
       _movedFilePath = null;
       _pendingMetadataSnapshot = null;
+      _migrationCompletedForCurrentPath = false;
       if (mounted) {
         Navigator.of(context).pop(true);
       }
     } on Object catch (e) {
       String errorMessage = e.toString();
       bool fileRollbackComplete = !movedInThisAttempt;
-      if (movedInThisAttempt && metadataRollbackComplete) {
+      if (movedInThisAttempt &&
+          !_migrationCompletedForCurrentPath &&
+          metadataRollbackComplete) {
         // Use no-replace semantics for rollback: never overwrite a keystore
         // that appeared at currentFilePath while preference writes were
         // pending.
@@ -3045,7 +3087,7 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
             await File(targetPath).rename(currentFilePath);
             fileRollbackComplete = true;
             _movedFilePath =
-                p.normalize(currentFilePath) == p.normalize(oldPath)
+                p.normalize(currentFilePath) == normalizedOld
                 ? null
                 : currentFilePath;
           } on Object {
@@ -3057,7 +3099,8 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
       }
       if (metadataRollbackComplete &&
           fileRollbackComplete &&
-          _movedFilePath == null) {
+          _movedFilePath == null &&
+          !_migrationCompletedForCurrentPath) {
         _pendingMetadataSnapshot = null;
       }
       if (mounted) {
@@ -3072,33 +3115,40 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
-    return SyriusModalShell(
-      title: context.l10n.renameWallet,
-      actions: <Widget>[
-        SyriusPillButton(
-          label: context.l10n.cancel,
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-        ),
-        SyriusGradientButton(
-          key: const Key('mobile_wallet_rename_confirm_button'),
-          label: context.l10n.save,
-          height: 36,
-          isLoading: _saving,
-          onPressed: _saving ? null : () => unawaited(_submit()),
-        ),
-      ],
-      child: TextField(
-        key: const Key('mobile_wallet_rename_field'),
-        controller: _ctrl,
-        autofocus: true,
-        onChanged: (_) => setState(() => _errorText = null),
-        decoration: InputDecoration(
-          filled: true,
-          fillColor: tokens.surfaceElevated,
-          hintText: context.l10n.walletName,
-          errorText: _errorText,
-          errorMaxLines: 2,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+    return PopScope(
+      canPop: !_saving,
+      child: SyriusModalShell(
+        title: context.l10n.renameWallet,
+        showCloseButton: !_saving,
+        actions: <Widget>[
+          SyriusPillButton(
+            label: context.l10n.cancel,
+            onPressed: _saving
+                ? null
+                : () => Navigator.of(context).pop(_movedFilePath != null),
+          ),
+          SyriusGradientButton(
+            key: const Key('mobile_wallet_rename_confirm_button'),
+            label: context.l10n.save,
+            height: 36,
+            isLoading: _saving,
+            onPressed: _saving ? null : () => unawaited(_submit()),
+          ),
+        ],
+        child: TextField(
+          key: const Key('mobile_wallet_rename_field'),
+          controller: _ctrl,
+          autofocus: true,
+          enabled: !_saving,
+          onChanged: (_) => setState(() => _errorText = null),
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: tokens.surfaceElevated,
+            hintText: context.l10n.walletName,
+            errorText: _errorText,
+            errorMaxLines: 2,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
         ),
       ),
     );

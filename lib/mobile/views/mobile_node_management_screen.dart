@@ -165,8 +165,14 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
 
   void _triggerProbes(List<String> nodes) {
     final List<String> previousNodes = _lastProbedNodes;
+    final bool hadRemovedNodes = previousNodes.any(
+      (String node) => !nodes.contains(node),
+    );
     _lastProbedNodes = List<String>.from(nodes);
     _probes.removeWhere((String key, _) => !nodes.contains(key));
+    if (hadRemovedNodes) {
+      ++_probeGeneration;
+    }
     if (widget.probeNode == null &&
         WidgetsBinding.instance is! WidgetsFlutterBinding) {
       return;
@@ -185,15 +191,20 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
     }
   }
 
+  bool _shouldAcceptProbeResult(String node, int generation) =>
+      mounted &&
+      generation == _probeGeneration &&
+      _lastProbedNodes.contains(node);
+
   Future<void> _probeSingleNode(String node, int generation) async {
     if (widget.probeNode != null) {
       try {
         final MobileNodeProbeResult result = await widget.probeNode!(node);
-        if (mounted && generation == _probeGeneration) {
+        if (_shouldAcceptProbeResult(node, generation)) {
           setState(() => _probes[node] = result);
         }
       } on Object {
-        if (mounted && generation == _probeGeneration) {
+        if (_shouldAcceptProbeResult(node, generation)) {
           setState(
             () => _probes[node] = const MobileNodeProbeResult(reachable: false),
           );
@@ -204,7 +215,7 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
 
     final Uri? uri = Uri.tryParse(node);
     if (uri == null || uri.scheme.toLowerCase() != 'wss') {
-      if (mounted && generation == _probeGeneration) {
+      if (_shouldAcceptProbeResult(node, generation)) {
         setState(
           () => _probes[node] = const MobileNodeProbeResult(reachable: false),
         );
@@ -278,7 +289,7 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
       );
       sw.stop();
       await sub.cancel();
-      if (mounted && generation == _probeGeneration) {
+      if (_shouldAcceptProbeResult(node, generation)) {
         setState(() {
           _probes[node] = MobileNodeProbeResult(
             reachable: true,
@@ -288,7 +299,7 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
         });
       }
     } on Object {
-      if (mounted && generation == _probeGeneration) {
+      if (_shouldAcceptProbeResult(node, generation)) {
         setState(
           () => _probes[node] = const MobileNodeProbeResult(reachable: false),
         );
@@ -1187,7 +1198,9 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                   onTap: () {
                     final bool next = !_peersExpanded;
                     setState(() => _peersExpanded = next);
-                    if (next && peersState is PeersInitial) {
+                    if (next &&
+                        (peersState is PeersInitial ||
+                            peersState is PeersFailure)) {
                       peersBloc.add(const PeersRequested(reset: true));
                     }
                   },

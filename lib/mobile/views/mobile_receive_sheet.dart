@@ -221,7 +221,7 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
     if (!_showPaymentRequest || amount <= BigInt.zero) {
       return _selectedAddress;
     }
-    return '${token.symbol.toLowerCase()}:$_selectedAddress'
+    return 'znn:$_selectedAddress'
         '?zts=${token.tokenStandard}&amount=$amount';
   }
 

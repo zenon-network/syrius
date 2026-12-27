@@ -1850,12 +1850,19 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
           : (kSelectedAddress ?? '');
       if (addr.isNotEmpty) {
         final Address parsed = Address.parse(addr);
+        final bool showAllActivity =
+            _tryReadProvider<ShellNavigationController>(
+              context,
+            )?.dashboardAllAddressesFilter.value ??
+            false;
         _tryReadBloc<PendingTransactionsBloc>(
           context,
         )?.add(InfiniteListRefreshRequested(address: parsed));
-        _tryReadBloc<LatestTransactionsBloc>(
-          context,
-        )?.add(InfiniteListRefreshRequested(address: parsed));
+        _tryReadBloc<LatestTransactionsBloc>(context)?.add(
+          showAllActivity
+              ? const InfiniteListRefreshRequested()
+              : InfiniteListRefreshRequested(address: parsed),
+        );
       }
       final List<String> allAddresses = kDefaultAddressList
           .whereType<String>()

@@ -139,6 +139,7 @@ class MobileEarnTab extends StatefulWidget {
 class _MobileEarnTabState extends State<MobileEarnTab> {
   late MobileEarnSection _section = widget.initialSection;
   String? _lastAddressString;
+  String? _lastNetworkKey;
 
   @override
   void didUpdateWidget(covariant MobileEarnTab oldWidget) {
@@ -173,6 +174,7 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
       FetchRequestData(address: address),
     );
     widget.stakingRewardsHistoryBloc?.add(FetchRequestData(address: address));
+    widget.pillarsBloc?.add(const InfiniteListRefreshRequested());
     widget.uncollectedPillarRewardsBloc?.add(
       FetchRequestData(address: address),
     );
@@ -195,6 +197,7 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
 
     if (zenon == null || address == null) {
       _lastAddressString = null;
+      _lastNetworkKey = null;
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -208,13 +211,22 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
     }
 
     final String addressString = address.toString();
-    if (_lastAddressString != null && _lastAddressString != addressString) {
+    final String networkKey =
+        '${widget.network.rpcUrl}|${widget.network.chainId}';
+    final bool addressChanged =
+        _lastAddressString != null && _lastAddressString != addressString;
+    final bool networkChanged =
+        _lastNetworkKey != null && _lastNetworkKey != networkKey;
+    if (addressChanged || networkChanged) {
       _refreshInjectedBlocsForAddress(address);
     }
     _lastAddressString = addressString;
+    _lastNetworkKey = networkKey;
 
     return MultiBlocProvider(
-      key: ValueKey<String>('mobile_earn_providers_$addressString'),
+      key: ValueKey<String>(
+        'mobile_earn_providers_${addressString}_$networkKey',
+      ),
       providers: <SingleChildWidget>[
         _provideOrCreate<StakesBloc>(
           widget.stakesBloc,
@@ -1766,10 +1778,16 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
     _PreparedMobilePillar entry, {
     required bool isDelegated,
     required bool canDelegate,
-    required bool isActionBusy,
   }) async {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final PillarInfo pillar = entry.pillar;
+    final DelegationBloc delegationBloc = context.read<DelegationBloc>();
+    final UndelegateBloc undelegateBloc = context.read<UndelegateBloc>();
+    final SendTransactionBloc sendTxBloc = context.read<SendTransactionBloc>();
+    final DelegationStatsBloc delStatsBloc = context
+        .read<DelegationStatsBloc>();
+    final MultipleBalanceBloc? balanceBloc =
+        _tryReadOptional<MultipleBalanceBloc>(context);
     final String? preferredExplorer =
         _tryReadOptional<AppUiPreferencesNotifier>(context)?.selectedExplorer;
     final String explorerBase =
@@ -1789,155 +1807,209 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
         side: BorderSide(color: tokens.border),
       ),
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: tokens.borderStrong,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        '#${entry.rank} ${pillar.name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
+        return MultiBlocProvider(
+          providers: <SingleChildWidget>[
+            BlocProvider<DelegationBloc>.value(value: delegationBloc),
+            BlocProvider<UndelegateBloc>.value(value: undelegateBloc),
+            BlocProvider<SendTransactionBloc>.value(value: sendTxBloc),
+            BlocProvider<DelegationStatsBloc>.value(value: delStatsBloc),
+            if (balanceBloc != null)
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+          ],
+          child: _PowStatusBuilder(
+            builder: (
+              BuildContext liveContext, {
+              required bool isPowGenerating,
+            }) {
+              final FetchState<DelegationInfo> liveDelState = liveContext
+                  .watch<DelegationStatsBloc>()
+                  .state;
+              final bool liveIsDelegated =
+                  liveDelState is FetchPopulated<DelegationInfo> &&
+                      _isFetchStateMatchingAddress(delStatsBloc, widget.address)
+                  ? liveDelState.data.name == pillar.name
+                  : isDelegated;
+              final MultipleBalanceState? liveBalState = balanceBloc != null
+                  ? liveContext.watch<MultipleBalanceBloc>().state
+                  : null;
+              final BigInt? liveZnnBalance =
+                  liveBalState?.data?[widget.address.toString()]?.getBalance(
+                    kZnnCoin.tokenStandard,
+                  );
+              final bool liveCanDelegate = liveZnnBalance != null
+                  ? canDelegateWithZnnBalance(liveZnnBalance)
+                  : canDelegate;
+              final bool liveIsBusy =
+                  liveContext.watch<DelegationBloc>().state
+                      is DelegationLoading ||
+                  liveContext.watch<UndelegateBloc>().state
+                      is UndelegateLoading ||
+                  liveContext.watch<SendTransactionBloc>().state.status ==
+                      SendTransactionStatus.loading ||
+                  isPowGenerating;
+
+              return SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: tokens.borderStrong,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                    if (isDelegated)
-                      SyriusStatusBadge(
-                        label: context.l10n.delegated,
-                        tone: SyriusBadgeTone.success,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const SyriusDivider(),
-                const SizedBox(height: 12),
-                SyriusKeyValueRow(
-                  label: context.l10n.rank,
-                  value: Text(
-                    '#${entry.rank}',
-                    style: tokens.monoStyle(color: tokens.textPrimary),
-                  ),
-                ),
-                SyriusKeyValueRow(
-                  label: context.l10n.weight,
-                  value: Text(
-                    entry.weightLabel,
-                    style: tokens.monoStyle(color: tokens.textPrimary),
-                  ),
-                ),
-                SyriusKeyValueRow(
-                  label: context.l10n.uptime,
-                  value: Text(
-                    '${entry.uptimePercent}% '
-                    '(${pillar.producedMomentums}/${pillar.expectedMomentums})',
-                    style: tokens.monoStyle(color: tokens.textPrimary),
-                  ),
-                ),
-                SyriusKeyValueRow(
-                  label: context.l10n.aprEst,
-                  value: Text(
-                    entry.aprLabel,
-                    style: tokens.monoStyle(color: tokens.znnGreen),
-                  ),
-                ),
-                SyriusKeyValueRow(
-                  label: context.l10n.momentums,
-                  value: Text(
-                    entry.sharesLabel,
-                    style: tokens.monoStyle(color: tokens.textSecondary),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                _buildCopyableAddressRow(
-                  sheetContext,
-                  tokens,
-                  label: context.l10n.producerAddress,
-                  address: pillar.producerAddress.toString(),
-                ),
-                const SizedBox(height: 8),
-                _buildCopyableAddressRow(
-                  sheetContext,
-                  tokens,
-                  label: context.l10n.pillarRewardAddress,
-                  address: pillar.withdrawAddress.toString(),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: <Widget>[
-                    if (explorerBase.isNotEmpty) ...<Widget>[
-                      Expanded(
-                        child: SyriusPillButton(
-                          label: context.l10n.explorer,
-                          icon: Icons.open_in_new_rounded,
-                          height: 42,
-                          onPressed: () {
-                            final String normalized = explorerBase.endsWith('/')
-                                ? explorerBase.substring(
-                                    0,
-                                    explorerBase.length - 1,
-                                  )
-                                : explorerBase;
-                            final String pillarSlug = Uri.encodeComponent(
-                              pillar.name,
-                            );
-                            unawaited(
-                              NavigationUtils.openUrl(
-                                '$normalized/pillar/$pillarSlug',
+                      const SizedBox(height: 16),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              '#${entry.rank} ${pillar.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.textPrimary,
                               ),
-                            );
-                          },
+                            ),
+                          ),
+                          if (liveIsDelegated)
+                            SyriusStatusBadge(
+                              label: liveContext.l10n.delegated,
+                              tone: SyriusBadgeTone.success,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const SyriusDivider(),
+                      const SizedBox(height: 12),
+                      SyriusKeyValueRow(
+                        label: liveContext.l10n.rank,
+                        value: Text(
+                          '#${entry.rank}',
+                          style: tokens.monoStyle(color: tokens.textPrimary),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: SyriusGradientButton(
-                        label: isDelegated
-                            ? context.l10n.delegated
-                            : context.l10n.delegateKey,
-                        height: 42,
-                        expanded: true,
-                        onPressed: (isDelegated || isActionBusy || !canDelegate)
-                            ? null
-                            : () {
-                                Navigator.of(sheetContext).pop();
-                                setState(
-                                  () => _delegatingPillarName = pillar.name,
-                                );
-                                context.read<DelegationBloc>().add(
-                                  DelegationRequested(
-                                    address: widget.address,
-                                    pillarName: pillar.name,
-                                  ),
-                                );
-                              },
+                      SyriusKeyValueRow(
+                        label: liveContext.l10n.weight,
+                        value: Text(
+                          entry.weightLabel,
+                          style: tokens.monoStyle(color: tokens.textPrimary),
+                        ),
                       ),
-                    ),
-                  ],
+                      SyriusKeyValueRow(
+                        label: liveContext.l10n.uptime,
+                        value: Text(
+                          '${entry.uptimePercent}% '
+                          '(${pillar.producedMomentums}/${pillar.expectedMomentums})',
+                          style: tokens.monoStyle(color: tokens.textPrimary),
+                        ),
+                      ),
+                      SyriusKeyValueRow(
+                        label: liveContext.l10n.aprEst,
+                        value: Text(
+                          entry.aprLabel,
+                          style: tokens.monoStyle(color: tokens.znnGreen),
+                        ),
+                      ),
+                      SyriusKeyValueRow(
+                        label: liveContext.l10n.momentums,
+                        value: Text(
+                          entry.sharesLabel,
+                          style: tokens.monoStyle(color: tokens.textSecondary),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _buildCopyableAddressRow(
+                        liveContext,
+                        tokens,
+                        label: liveContext.l10n.producerAddress,
+                        address: pillar.producerAddress.toString(),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildCopyableAddressRow(
+                        liveContext,
+                        tokens,
+                        label: liveContext.l10n.pillarRewardAddress,
+                        address: pillar.withdrawAddress.toString(),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: <Widget>[
+                          if (explorerBase.isNotEmpty) ...<Widget>[
+                            Expanded(
+                              child: SyriusPillButton(
+                                label: liveContext.l10n.explorer,
+                                icon: Icons.open_in_new_rounded,
+                                height: 42,
+                                onPressed: () {
+                                  final String normalized =
+                                      explorerBase.endsWith('/')
+                                      ? explorerBase.substring(
+                                          0,
+                                          explorerBase.length - 1,
+                                        )
+                                      : explorerBase;
+                                  final String pillarSlug = Uri.encodeComponent(
+                                    pillar.name,
+                                  );
+                                  unawaited(
+                                    NavigationUtils.openUrl(
+                                      '$normalized/pillar/$pillarSlug',
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: SyriusGradientButton(
+                              key: Key(
+                                'mobile_pillar_sheet_delegate_${pillar.name}',
+                              ),
+                              label: liveIsDelegated
+                                  ? liveContext.l10n.delegated
+                                  : liveContext.l10n.delegateKey,
+                              height: 42,
+                              expanded: true,
+                              onPressed:
+                                  (liveIsDelegated ||
+                                      liveIsBusy ||
+                                      !liveCanDelegate)
+                                  ? null
+                                  : () {
+                                      Navigator.of(sheetContext).pop();
+                                      if (mounted) {
+                                        setState(
+                                          () => _delegatingPillarName =
+                                              pillar.name,
+                                        );
+                                      }
+                                      delegationBloc.add(
+                                        DelegationRequested(
+                                          address: widget.address,
+                                          pillarName: pillar.name,
+                                        ),
+                                      );
+                                    },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
+              );
+            },
           ),
         );
       },
@@ -2326,7 +2398,6 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
           entry,
           isDelegated: isDelegated,
           canDelegate: canDelegate,
-          isActionBusy: isActionBusy,
         ),
       ),
       child: Padding(
@@ -3160,10 +3231,18 @@ class _MobileRewardsChart extends StatelessWidget {
     final ThemeData baseTheme = Theme.of(context);
     final List<RewardHistoryEntry> ordered = rewardsHistoryList.list.reversed
         .toList();
+    const double maxX = kStandardChartNumDays - 1;
+    final int latestEpoch = ordered.last.epoch;
+    final List<RewardHistoryEntry> windowed = ordered
+        .where((RewardHistoryEntry e) => latestEpoch - e.epoch <= maxX.toInt())
+        .toList(growable: false);
+    final List<RewardHistoryEntry> chartEntries = windowed.isNotEmpty
+        ? windowed
+        : <RewardHistoryEntry>[ordered.last];
 
-    BigInt maxZnn = ordered.first.znnAmount;
-    BigInt maxQsr = ordered.first.qsrAmount;
-    for (final RewardHistoryEntry e in ordered) {
+    BigInt maxZnn = chartEntries.first.znnAmount;
+    BigInt maxQsr = chartEntries.first.qsrAmount;
+    for (final RewardHistoryEntry e in chartEntries) {
       if (e.znnAmount > maxZnn) {
         maxZnn = e.znnAmount;
       }
@@ -3183,6 +3262,9 @@ class _MobileRewardsChart extends StatelessWidget {
       color: tokens.textMuted,
     );
 
+    double spotX(RewardHistoryEntry entry) =>
+        (maxX - (latestEpoch - entry.epoch)).clamp(0.0, maxX);
+
     return Theme(
       data: baseTheme.copyWith(
         colorScheme: baseTheme.colorScheme.copyWith(
@@ -3198,30 +3280,32 @@ class _MobileRewardsChart extends StatelessWidget {
             if (includeZnn)
               StandardLineChartBarData(
                 color: tokens.znnInk,
-                spots: List<FlSpot>.generate(
-                  ordered.length,
-                  (int index) => FlSpot(
-                    index.toDouble(),
-                    ordered[index].znnAmount
-                        .addDecimals(coinDecimals)
-                        .toNum()
-                        .toDouble(),
-                  ),
-                ),
+                spots: chartEntries
+                    .map(
+                      (RewardHistoryEntry e) => FlSpot(
+                        spotX(e),
+                        e.znnAmount
+                            .addDecimals(coinDecimals)
+                            .toNum()
+                            .toDouble(),
+                      ),
+                    )
+                    .toList(growable: false),
               ),
             if (includeQsr)
               StandardLineChartBarData(
                 color: tokens.qsrInk,
-                spots: List<FlSpot>.generate(
-                  ordered.length,
-                  (int index) => FlSpot(
-                    index.toDouble(),
-                    ordered[index].qsrAmount
-                        .addDecimals(coinDecimals)
-                        .toNum()
-                        .toDouble(),
-                  ),
-                ),
+                spots: chartEntries
+                    .map(
+                      (RewardHistoryEntry e) => FlSpot(
+                        spotX(e),
+                        e.qsrAmount
+                            .addDecimals(coinDecimals)
+                            .toNum()
+                            .toDouble(),
+                      ),
+                    )
+                    .toList(growable: false),
               ),
           ],
           lineBarDotSymbol: includeZnn && !includeQsr
@@ -3229,7 +3313,7 @@ class _MobileRewardsChart extends StatelessWidget {
               : (!includeZnn && includeQsr ? kQsrCoin.symbol : ''),
           titlesReferenceDate: DateTime.fromMillisecondsSinceEpoch(
             genesisTimestamp * 1000,
-          ).add(Duration(days: ordered.last.epoch + 1)),
+          ).add(Duration(days: latestEpoch + 1)),
         ),
       ),
     );
