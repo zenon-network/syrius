@@ -25,7 +25,10 @@ Build toolchain (CI version and committed lockfile requirements):
 - Flutter: `3.47.6` (pinned CI version)
 - Dart: `>=3.13.0 <4.0.0` (lockfile range; use the version bundled with Flutter)
 
-Currently supported `<os>`: `windows`, `macos`, `linux`
+Currently supported targets:
+
+- Desktop (`<os>`): `windows`, `macos`, `linux`
+- Mobile: `android` (API 24+, 16 KB page-size aligned FFI), `ios` (iOS 15.0+, iPhone)
 
 ```bash
 git clone https://github.com/zenon-network/syrius.git
@@ -33,6 +36,14 @@ flutter pub get
 flutter run -d <os>
 flutter build <os>
 ```
+
+### Mobile (Android & iOS)
+
+Mobile shares the same Dart/BLoC core and `EncryptedFile` keystore format as desktop (remote `wss://` node mode, no embedded full node). See [docs/mobile/syrius-mobile-spec.md](docs/mobile/syrius-mobile-spec.md) for architecture, storage, security, and store compliance details.
+
+- **Android release APK/AAB:** configure release signing via `SYRIUS_ANDROID_KEYSTORE_PATH`, `SYRIUS_ANDROID_KEYSTORE_PASSWORD`, `SYRIUS_ANDROID_KEY_ALIAS`, and `SYRIUS_ANDROID_KEY_PASSWORD`, then run `flutter build appbundle --release` or `flutter build apk --release` (release builds enforce R8 minification/shrinking and never fall back to the debug keystore).
+- **iOS release:** configure your Apple signing team/provisioning in Xcode (or `--no-codesign` for CI verification: `flutter build ios --release --no-codesign`).
+- **Native FFI provenance verification:** run `python3 .github/scripts/verify_mobile_native_libs.py` to validate Android 16 KB ELF `PT_LOAD` alignments, iOS Mach-O slices, and SHA-256 checksums.
 
 ### Building with Git metadata
 

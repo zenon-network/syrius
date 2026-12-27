@@ -490,6 +490,8 @@ final class SyriusSecureCaptureManager {
           )
           result(nil)
         }
+      case "isDeviceCompromised":
+        result(self.isDeviceJailbroken())
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -547,5 +549,37 @@ final class SyriusSecureCaptureManager {
       NotificationCenter.default.removeObserver(observer)
       screenshotObserver = nil
     }
+  }
+
+  private func isDeviceJailbroken() -> Bool {
+    #if targetEnvironment(simulator)
+      return false
+    #else
+      let suspiciousPaths = [
+        "/Applications/Cydia.app",
+        "/Applications/Sileo.app",
+        "/Applications/Zebra.app",
+        "/Library/MobileSubstrate/MobileSubstrate.dylib",
+        "/bin/bash",
+        "/usr/sbin/sshd",
+        "/etc/apt",
+        "/private/var/lib/apt",
+        "/var/jb",
+      ]
+      let fm = FileManager.default
+      for path in suspiciousPaths {
+        if fm.fileExists(atPath: path) {
+          return true
+        }
+      }
+      let probePath = "/private/syrius_jb_probe_\(UUID().uuidString)"
+      do {
+        try "probe".write(toFile: probePath, atomically: true, encoding: .utf8)
+        try? fm.removeItem(atPath: probePath)
+        return true
+      } catch {
+        return false
+      }
+    #endif
   }
 }
