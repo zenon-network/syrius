@@ -17,6 +17,9 @@ pluginManagement {
         // mavenCentral() as fallback.
         maven {
             url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+            // Allow Gradle 9.3+ to fall back to mavenCentral() if the mirror is
+            // temporarily unreachable or disabled due to HTTP 5xx responses.
+            allowInsecureContinueWhenDisabled.set(true)
         }
         mavenCentral()
         gradlePluginPortal()
