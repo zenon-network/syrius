@@ -694,10 +694,15 @@ void main() {
       await prefs.put(oldFailedKey, 2);
       await prefs.put(oldUnfinishedKey, true);
       await prefs.put(InitUtils.legacyHtlcSwapOwnerWalletPathKey, oldPath);
+      final WalletBackupStore backupStore = WalletBackupStore(
+        prefsService: prefs,
+      );
+      await backupStore.markBackedUp(walletPath: oldPath);
+      expect(backupStore.read(walletPath: oldPath)?.isBackedUp, isTrue);
 
-      // Fail specifically on clearing the old unfinished key (after 3 writes
-      // already succeeded): rollback must restore all 3 prior writes so no
-      // metadata is duplicated under both keys.
+      // Fail specifically on clearing the old unfinished key (after 4 writes
+      // already succeeded): rollback must restore all prior writes including
+      // the backup record so no metadata is duplicated under both keys.
       prefs.shouldFailPut = (String key, dynamic value) =>
           key == oldUnfinishedKey && value == null;
       await expectLater(
@@ -709,9 +714,12 @@ void main() {
       expect(prefs.get(newFailedKey), isNull);
       expect(prefs.get(oldUnfinishedKey), isTrue);
       expect(prefs.get(newUnfinishedKey), isNull);
+      expect(backupStore.read(walletPath: oldPath)?.isBackedUp, isTrue);
+      expect(backupStore.read(walletPath: newPath), isNull);
       expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), oldPath);
 
-      // Storage recovers -> retry succeeds cleanly with zero duplicate keys.
+      // Storage recovers -> retry succeeds cleanly with zero duplicate keys
+      // and preserves backup status under newPath.
       prefs.shouldFailPut = null;
       await WalletUtils.migrateFailedUnlockAttemptsOnRename(oldPath, newPath);
 
@@ -719,6 +727,8 @@ void main() {
       expect(prefs.get(newFailedKey), 2);
       expect(prefs.get(oldUnfinishedKey), isNull);
       expect(prefs.get(newUnfinishedKey), isTrue);
+      expect(backupStore.read(walletPath: oldPath), isNull);
+      expect(backupStore.read(walletPath: newPath)?.isBackedUp, isTrue);
       expect(prefs.get(InitUtils.legacyHtlcSwapOwnerWalletPathKey), newPath);
     });
 

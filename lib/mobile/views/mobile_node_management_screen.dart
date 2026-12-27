@@ -8,6 +8,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_notification_overlay.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -138,6 +139,7 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
   List<String> _lastProbedNodes = const <String>[];
   bool _probeSchedulePending = false;
   bool _peersExpanded = false;
+  PeersBloc? _ownedPeersBloc;
 
   @override
   void initState() {
@@ -154,6 +156,8 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
       _onNodeConnectionChanged,
     );
     _probeGeneration++;
+    unawaited(_ownedPeersBloc?.close());
+    _ownedPeersBloc = null;
     _newNodeController.dispose();
     _customChainIdController.dispose();
     super.dispose();
@@ -303,8 +307,25 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
     try {
       return Provider.of<PeersBloc>(context, listen: false);
     } on Object {
+      // Fall through to a route-owned PeersBloc when zenon is initialized.
+    }
+    if (_ownedPeersBloc != null) {
+      return _ownedPeersBloc;
+    }
+    final Zenon? sdk = zenon;
+    if (sdk == null) {
       return null;
     }
+    Stream<bool>? restartedStream;
+    try {
+      restartedStream = sdk.wsClient.restartedStream;
+    } on Object {
+      restartedStream = null;
+    }
+    return _ownedPeersBloc = PeersBloc(
+      zenon: sdk,
+      wsRestartedStream: restartedStream,
+    );
   }
 
   Future<void> _showEditCustomNodeDialog(

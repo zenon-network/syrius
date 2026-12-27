@@ -80,6 +80,8 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   _MobileActivityFilter _filter = _MobileActivityFilter.all;
   bool _allAddresses = false;
   String? _scopedAddress;
+  LatestTransactionsBloc? _scopedLatestBloc;
+  PendingTransactionsBloc? _scopedPendingBloc;
   ShellNavigationController? _shellNavigation;
   final Set<String> _receivingHashes = <String>{};
   final Map<String, BlockData?> _abiCache = <String, BlockData?>{};
@@ -131,17 +133,52 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         _allAddresses = next;
         if (next) {
           _scopedAddress = null;
+          _disposeScopedBlocs();
         }
         _lastRequestedLatestData = null;
       });
     }
   }
 
+  void _disposeScopedBlocs() {
+    final LatestTransactionsBloc? latest = _scopedLatestBloc;
+    final PendingTransactionsBloc? pending = _scopedPendingBloc;
+    _scopedLatestBloc = null;
+    _scopedPendingBloc = null;
+    if (latest != null) {
+      unawaited(latest.close());
+    }
+    if (pending != null) {
+      unawaited(pending.close());
+    }
+  }
+
+  void _syncScopedBlocsForCurrentScope() {
+    final bool needsIsolatedScope =
+        !_allAddresses &&
+        _scopedAddress != null &&
+        _scopedAddress!.isNotEmpty &&
+        zenon != null;
+    if (!needsIsolatedScope) {
+      _disposeScopedBlocs();
+      return;
+    }
+    _scopedLatestBloc ??= LatestTransactionsBloc(zenon: zenon!);
+    _scopedPendingBloc ??= PendingTransactionsBloc(zenon: zenon!);
+  }
+
+  LatestTransactionsBloc _effectiveLatestBloc(BuildContext context) =>
+      _scopedLatestBloc ?? context.read<LatestTransactionsBloc>();
+
+  PendingTransactionsBloc _effectivePendingBloc(BuildContext context) =>
+      _scopedPendingBloc ?? context.read<PendingTransactionsBloc>();
+
   @override
   void dispose() {
     _shellNavigation?.dashboardAllAddressesFilter.removeListener(
       _onShellAllAddressesChanged,
     );
+    _disposeScopedBlocs();
     super.dispose();
   }
 
@@ -407,11 +444,11 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
       }
       final String selected = _activeSingleAddress();
       if (selected.isNotEmpty) {
-        context.read<PendingTransactionsBloc>().add(
+        _effectivePendingBloc(context).add(
           InfiniteListRefreshRequested(address: Address.parse(selected)),
         );
       }
-      context.read<LatestTransactionsBloc>().add(
+      _effectiveLatestBloc(context).add(
         InfiniteListRefreshRequested(address: _latestQueryAddress()),
       );
       final List<String> allAddresses = kDefaultAddressList
@@ -455,7 +492,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (!_allAddresses && _activeSingleAddress().isEmpty) {
       return;
     }
-    final LatestTransactionsBloc bloc = context.read<LatestTransactionsBloc>();
+    final LatestTransactionsBloc bloc = _effectiveLatestBloc(context);
     final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(bloc);
     if (loadingMore?.value == true) {
       return;
@@ -482,8 +519,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (selected.isEmpty) {
       return;
     }
-    final PendingTransactionsBloc bloc = context
-        .read<PendingTransactionsBloc>();
+    final PendingTransactionsBloc bloc = _effectivePendingBloc(context);
     final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(bloc);
     if (loadingMore?.value == true) {
       return;
@@ -569,22 +605,28 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     required bool allAddresses,
     String? specificAddress,
   }) {
+    final bool isCustomScoped =
+        !allAddresses &&
+        specificAddress != null &&
+        specificAddress.isNotEmpty &&
+        specificAddress != kSelectedAddress;
     setState(() {
       _allAddresses = allAddresses;
-      _scopedAddress = allAddresses ? null : specificAddress;
+      _scopedAddress = isCustomScoped ? specificAddress : null;
       _lastRequestedLatestData = null;
       _lastRequestedPendingData = null;
+      _syncScopedBlocsForCurrentScope();
     });
     if (_shellNavigation != null &&
         _shellNavigation!.dashboardAllAddressesFilter.value != allAddresses) {
       _shellNavigation!.dashboardAllAddressesFilter.value = allAddresses;
     }
-    context.read<LatestTransactionsBloc>().add(
+    _effectiveLatestBloc(context).add(
       InfiniteListRefreshRequested(address: _latestQueryAddress()),
     );
     final String single = _activeSingleAddress();
     if (!allAddresses && single.isNotEmpty) {
-      context.read<PendingTransactionsBloc>().add(
+      _effectivePendingBloc(context).add(
         InfiniteListRefreshRequested(address: Address.parse(single)),
       );
     }
@@ -994,6 +1036,17 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
             _scopedAddress!.isNotEmpty)
         ? _scopedAddress
         : null;
+    if (scoped != null &&
+        _scopedLatestBloc != null &&
+        _scopedPendingBloc != null) {
+      _lastRequestedLatestData = null;
+      _lastRequestedPendingData = null;
+      final Address parsed = Address.parse(scoped);
+      _scopedLatestBloc!.add(InfiniteListRefreshRequested(address: parsed));
+      _scopedPendingBloc!.add(InfiniteListRefreshRequested(address: parsed));
+      await widget.onRefreshRequested();
+      return;
+    }
     if (widget.onScopedRefreshRequested != null) {
       await widget.onScopedRefreshRequested!(scoped);
       return;
@@ -1006,14 +1059,14 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     _lastRequestedPendingData = null;
     final Address parsed = Address.parse(scoped);
     try {
-      context.read<LatestTransactionsBloc>().add(
+      _effectiveLatestBloc(context).add(
         InfiniteListRefreshRequested(address: parsed),
       );
     } on Object {
       // Optional in isolated widget tests.
     }
     try {
-      context.read<PendingTransactionsBloc>().add(
+      _effectivePendingBloc(context).add(
         InfiniteListRefreshRequested(address: parsed),
       );
     } on Object {
@@ -1176,10 +1229,12 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     required Map<String, String> contacts,
     required String selectedExplorer,
   }) {
+    final PendingTransactionsBloc pendingBloc = _effectivePendingBloc(context);
     return BlocBuilder<
       PendingTransactionsBloc,
       InfiniteListState<AccountBlock>
     >(
+      bloc: pendingBloc,
       builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
         final List<AccountBlock> items = state.data ?? const <AccountBlock>[];
         if (!identical(_lastRequestedPendingData, state.data)) {
@@ -1187,7 +1242,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         }
         final bool hasMore = !state.hasReachedMax && items.isNotEmpty;
         final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(
-          context.read<PendingTransactionsBloc>(),
+          pendingBloc,
         );
         if (items.isEmpty) {
           return ListView(
@@ -1255,7 +1310,9 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     required Map<String, String> contacts,
     required String selectedExplorer,
   }) {
+    final LatestTransactionsBloc latestBloc = _effectiveLatestBloc(context);
     return BlocBuilder<LatestTransactionsBloc, InfiniteListState<AccountBlock>>(
+      bloc: latestBloc,
       builder: (BuildContext context, InfiniteListState<AccountBlock> state) {
         final List<AccountBlock> allBlocks =
             state.data ?? const <AccountBlock>[];
@@ -1279,7 +1336,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         }
         final bool hasMore = !state.hasReachedMax && allBlocks.isNotEmpty;
         final ValueListenable<bool>? loadingMore = _tryLoadingMoreListenable(
-          context.read<LatestTransactionsBloc>(),
+          latestBloc,
         );
         if (filtered.isEmpty) {
           return ListView(

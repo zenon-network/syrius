@@ -162,10 +162,10 @@ final class FlutterSecureCredentialStore implements OsBiometricCredentialStore {
   /// Non-interactive [IOSOptions] used for `containsKey` and `delete` queries
   /// so checking toggle state or cleaning up a Keychain entry never pops an
   /// unexpected Face ID / Touch ID sheet (`kSecUseAuthenticationUIFail` =
-  /// `"u_OpF"`).
+  /// `"u_AuthUIF"`).
   static const IOSOptions nonInteractiveIOSOptions = IOSOptions(
     accessibility: KeychainAccessibility.passcode,
-    authenticationUIBehavior: 'u_OpF',
+    authenticationUIBehavior: 'u_AuthUIF',
   );
 
   /// Default [FlutterSecureStorage] configured with hardware-backed,

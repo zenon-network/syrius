@@ -1084,8 +1084,12 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
 
   Widget _buildStakingRewardsChartCard(
     BuildContext context,
-    SyriusThemeTokens tokens,
-  ) {
+    SyriusThemeTokens tokens, {
+    required bool hideBalances,
+  }) {
+    if (hideBalances) {
+      return const SizedBox.shrink();
+    }
     final StakingRewardsHistoryBloc? historyBloc =
         widget.stakingRewardsHistoryBloc ??
         _tryReadOptional<StakingRewardsHistoryBloc>(context);
@@ -1134,8 +1138,12 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
 
   Widget _buildPillarRewardsChartCard(
     BuildContext context,
-    SyriusThemeTokens tokens,
-  ) {
+    SyriusThemeTokens tokens, {
+    required bool hideBalances,
+  }) {
+    if (hideBalances) {
+      return const SizedBox.shrink();
+    }
     final PillarRewardsHistoryBloc? historyBloc =
         widget.pillarRewardsHistoryBloc ??
         _tryReadOptional<PillarRewardsHistoryBloc>(context);
@@ -1356,7 +1364,11 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                           _activeSendAction == _EarnSendAction.stake,
                     ),
                   ],
-                  _buildStakingRewardsChartCard(context, tokens),
+                  _buildStakingRewardsChartCard(
+                    context,
+                    tokens,
+                    hideBalances: hideBalances,
+                  ),
                   const SizedBox(height: 12),
                   SyriusCard(
                     child: Column(
@@ -2151,7 +2163,11 @@ class _MobileEarnBodyState extends State<_MobileEarnBody>
                       ],
                     ),
                   ),
-                  _buildPillarRewardsChartCard(context, tokens),
+                  _buildPillarRewardsChartCard(
+                    context,
+                    tokens,
+                    hideBalances: hideBalances,
+                  ),
                   const SizedBox(height: 10),
                   TextField(
                     key: const Key('mobile_pillars_search_field'),

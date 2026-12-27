@@ -2969,5 +2969,458 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'MobileReceiveSheet rejects excess fractional digits and withholds QR '
+      'payment payload until exactly representable',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final Token zeroDecimalToken = Token(
+          'NFT',
+          'NFT',
+          'nft.example',
+          BigInt.from(100),
+          0,
+          Address.parse(addr1),
+          TokenStandard.fromBytes(Uint8List.fromList(List<int>.filled(10, 8))),
+          BigInt.from(100),
+          true,
+          true,
+          false,
+        );
+        final _MockMultipleBalanceBloc balBloc = _MockMultipleBalanceBloc();
+        when(() => balBloc.state).thenReturn(
+          MultipleBalanceState(
+            status: MultipleBalanceStatus.success,
+            data: <String, AccountInfo>{
+              addr1: AccountInfo(
+                address: addr1,
+                blockCount: 1,
+                balanceInfoList: <BalanceInfoListItem>[
+                  BalanceInfoListItem(
+                    token: zeroDecimalToken,
+                    balance: BigInt.from(5),
+                  ),
+                ],
+              ),
+            },
+          ),
+        );
+        whenListen(balBloc, const Stream<MultipleBalanceState>.empty());
+
+        String? sharedPayload;
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileReceiveSheet(
+                address: addr1,
+                onShareText: (String text) async => sharedPayload = text,
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<MultipleBalanceBloc>.value(value: balBloc),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('mobile_receive_request_toggle')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_receive_request_token_dropdown')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('NFT').last);
+        await tester.pumpAndSettle();
+
+        // Entering 1.9 for a 0-decimal token shows error and withholds URI.
+        await tester.enterText(
+          find.byKey(const Key('mobile_receive_request_amount_field')),
+          '1.9',
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('whole number'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('mobile_receive_share_button')));
+        await tester.pumpAndSettle();
+        expect(sharedPayload, addr1);
+
+        // Valid whole number 2 produces exact payment URI.
+        await tester.enterText(
+          find.byKey(const Key('mobile_receive_request_amount_field')),
+          '2',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('mobile_receive_share_button')));
+        await tester.pumpAndSettle();
+        expect(
+          sharedPayload,
+          'nft:$addr1?zts=${zeroDecimalToken.tokenStandard}&amount=2',
+        );
+      },
+    );
+
+    testWidgets(
+      'MobileEarnTab hides reward history charts when hideBalances is enabled '
+      'and MobileNodeManagementScreen provides default PeersBloc when zenon '
+      'is initialized',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        final StreamController<bool> wsCtrl =
+            StreamController<bool>.broadcast();
+        addTearDown(wsCtrl.close);
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        when(
+          () => mockWsClient.restartedStream,
+        ).thenAnswer((_) => wsCtrl.stream);
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        zenon = mockZenon;
+
+        // 1. MobileNodeManagementScreen without explicit peersBloc still
+        //    renders the collapsible Peers card using route-owned PeersBloc.
+        const String node1 = 'wss://my.hc1node.com:35998';
+        final _MockNodeManagementBloc nodeBloc = _MockNodeManagementBloc();
+        when(() => nodeBloc.state).thenReturn(
+          const NodeManagementState(
+            nodes: <String>[node1],
+            selectedNode: node1,
+            confirmedNode: node1,
+            clientChainId: 1,
+            connectedNodeChainId: 1,
+            autoReceive: true,
+          ),
+        );
+        whenListen(nodeBloc, const Stream<NodeManagementState>.empty());
+        when(() => nodeBloc.isDefaultNode(node1)).thenReturn(true);
+        when(() => nodeBloc.isCommunityNode(any())).thenReturn(false);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            MobileNodeManagementScreen(
+              bloc: nodeBloc,
+              probeNode: (_) async => const MobileNodeProbeResult(
+                reachable: true,
+                latencyMs: 20,
+                chainId: 1,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final Finder peersToggle = find.byKey(
+          const Key('mobile_node_peers_toggle'),
+        );
+        await tester.scrollUntilVisible(
+          peersToggle,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(peersToggle, findsOneWidget);
+
+        // 2. MobileEarnTab hides Staking & Pillar reward charts in privacy
+        //    mode.
+        final RewardHistoryList history = RewardHistoryList.fromJson(
+          const <String, dynamic>{
+            'count': 1,
+            'list': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'epoch': 10,
+                'znnAmount': '100000000',
+                'qsrAmount': '200000000',
+              },
+            ],
+          },
+        );
+        final _MockStakesBloc stakesBloc = _MockStakesBloc();
+        when(() => stakesBloc.totalStakedAmount).thenReturn(BigInt.zero);
+        when(() => stakesBloc.state).thenReturn(
+          const InfiniteListState<StakeEntry>(
+            status: InfiniteListStatus.success,
+            data: <StakeEntry>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          stakesBloc,
+          const Stream<InfiniteListState<StakeEntry>>.empty(),
+        );
+        final _MockUncollectedStakingRewardsBloc uncolStake =
+            _MockUncollectedStakingRewardsBloc();
+        when(() => uncolStake.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => uncolStake.state,
+        ).thenReturn(const FetchInitial<UncollectedReward>());
+        whenListen(
+          uncolStake,
+          const Stream<FetchState<UncollectedReward>>.empty(),
+        );
+        final _MockStakingRewardsHistoryBloc stakeHist =
+            _MockStakingRewardsHistoryBloc();
+        when(() => stakeHist.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => stakeHist.state,
+        ).thenReturn(FetchPopulated<RewardHistoryList>(data: history));
+        whenListen(
+          stakeHist,
+          const Stream<FetchState<RewardHistoryList>>.empty(),
+        );
+        final _MockPillarRewardsHistoryBloc pillarHist =
+            _MockPillarRewardsHistoryBloc();
+        when(() => pillarHist.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => pillarHist.state,
+        ).thenReturn(FetchPopulated<RewardHistoryList>(data: history));
+        whenListen(
+          pillarHist,
+          const Stream<FetchState<RewardHistoryList>>.empty(),
+        );
+        final _MockCancelStakeBloc cancelStake = _MockCancelStakeBloc();
+        when(() => cancelStake.state).thenReturn(const CancelStakeInitial());
+        whenListen(cancelStake, const Stream<CancelStakeState>.empty());
+        final _MockPillarsBloc pillarsBloc = _MockPillarsBloc();
+        when(() => pillarsBloc.state).thenReturn(
+          const InfiniteListState<PillarInfo>(
+            status: InfiniteListStatus.success,
+            data: <PillarInfo>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          pillarsBloc,
+          const Stream<InfiniteListState<PillarInfo>>.empty(),
+        );
+        final _MockUncollectedPillarRewardsBloc uncolPillar =
+            _MockUncollectedPillarRewardsBloc();
+        when(() => uncolPillar.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => uncolPillar.state,
+        ).thenReturn(const FetchInitial<UncollectedReward>());
+        whenListen(
+          uncolPillar,
+          const Stream<FetchState<UncollectedReward>>.empty(),
+        );
+        final _MockDelegationStatsBloc delStats = _MockDelegationStatsBloc();
+        when(() => delStats.loadedAddress).thenReturn(Address.parse(addr1));
+        when(
+          () => delStats.state,
+        ).thenReturn(const FetchInitial<DelegationInfo>());
+        whenListen(delStats, const Stream<FetchState<DelegationInfo>>.empty());
+        final _MockDelegationBloc delBloc = _MockDelegationBloc();
+        when(() => delBloc.state).thenReturn(const DelegationInitial());
+        whenListen(delBloc, const Stream<DelegationState>.empty());
+        final _MockUndelegateBloc undelBloc = _MockUndelegateBloc();
+        when(() => undelBloc.state).thenReturn(const UndelegateInitial());
+        whenListen(undelBloc, const Stream<UndelegateState>.empty());
+        final _MockFusedPlasmaBloc fusedBloc = _MockFusedPlasmaBloc();
+        when(() => fusedBloc.state).thenReturn(
+          const InfiniteListState<FusionEntryWrapper>(
+            status: InfiniteListStatus.success,
+            data: <FusionEntryWrapper>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          fusedBloc,
+          const Stream<InfiniteListState<FusionEntryWrapper>>.empty(),
+        );
+        final _MockFusePlasmaBloc fuseBloc = _MockFusePlasmaBloc();
+        when(() => fuseBloc.state).thenReturn(const FusePlasmaInitial());
+        whenListen(fuseBloc, const Stream<FusePlasmaState>.empty());
+        final _MockCancelPlasmaBloc cancelPlasma = _MockCancelPlasmaBloc();
+        when(() => cancelPlasma.state).thenReturn(const CancelPlasmaInitial());
+        whenListen(cancelPlasma, const Stream<CancelPlasmaState>.empty());
+        final _MockSendTransactionBloc sendBloc = _MockSendTransactionBloc();
+        when(() => sendBloc.state).thenReturn(const SendTransactionState());
+        whenListen(sendBloc, const Stream<SendTransactionState>.empty());
+        final _MockPlasmaStatsBloc plasmaStats = _MockPlasmaStatsBloc();
+        when(() => plasmaStats.state).thenReturn(
+          const InfiniteListState<PlasmaInfoWrapper>(
+            status: InfiniteListStatus.success,
+            data: <PlasmaInfoWrapper>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          plasmaStats,
+          const Stream<InfiniteListState<PlasmaInfoWrapper>>.empty(),
+        );
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(addrNotifier.dispose);
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+        uiPrefs.toggleHideBalances();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileEarnTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                stakesBloc: stakesBloc,
+                uncollectedStakingRewardsBloc: uncolStake,
+                stakingRewardsHistoryBloc: stakeHist,
+                cancelStakeBloc: cancelStake,
+                pillarsBloc: pillarsBloc,
+                uncollectedPillarRewardsBloc: uncolPillar,
+                pillarRewardsHistoryBloc: pillarHist,
+                delegationBloc: delBloc,
+                undelegateBloc: undelBloc,
+                fusedPlasmaBloc: fusedBloc,
+                fusePlasmaBloc: fuseBloc,
+                cancelPlasmaBloc: cancelPlasma,
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<SendTransactionBloc>.value(value: sendBloc),
+              BlocProvider<DelegationStatsBloc>.value(value: delStats),
+              BlocProvider<PlasmaStatsBloc>.value(value: plasmaStats),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('mobile_staking_rewards_chart')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('mobile_earn_segment_control')),
+            matching: find.text('Pillars'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_pillar_rewards_chart')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'MobileActivityTab isolates custom address scope from shared Wallet '
+      'PendingTransactionsBloc and LatestTransactionsBloc when zenon is ready',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockZenon mockZenon = _MockZenon();
+        final _MockWsClient mockWsClient = _MockWsClient();
+        final StreamController<bool> wsCtrl =
+            StreamController<bool>.broadcast();
+        addTearDown(wsCtrl.close);
+        when(() => mockZenon.wsClient).thenReturn(mockWsClient);
+        when(
+          () => mockWsClient.restartedStream,
+        ).thenAnswer((_) => wsCtrl.stream);
+        when(mockWsClient.status).thenReturn(WebsocketStatus.running);
+        final _MockLedgerApi mockLedger = _MockLedgerApi();
+        when(() => mockZenon.ledger).thenReturn(mockLedger);
+        when(
+          () => mockLedger.getAccountBlocksByPage(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer(
+          (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+        );
+        when(
+          () => mockLedger.getUnreceivedBlocksByAddress(
+            any(),
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer(
+          (_) async => AccountBlockList(count: 0, list: <AccountBlock>[]),
+        );
+        zenon = mockZenon;
+
+        final _MockLatestTransactionsBloc sharedLatest =
+            _MockLatestTransactionsBloc();
+        when(() => sharedLatest.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          sharedLatest,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+        final _MockPendingTransactionsBloc sharedPending =
+            _MockPendingTransactionsBloc();
+        when(() => sharedPending.state).thenReturn(
+          const InfiniteListState<AccountBlock>(
+            status: InfiniteListStatus.success,
+            data: <AccountBlock>[],
+            hasReachedMax: true,
+          ),
+        );
+        whenListen(
+          sharedPending,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+        );
+
+        final SelectedAddressNotifier addrNotifier = SelectedAddressNotifier();
+        addTearDown(addrNotifier.dispose);
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            MobileActivityTab(
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+              onRefreshRequested: () async {},
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<LatestTransactionsBloc>.value(value: sharedLatest),
+              BlocProvider<PendingTransactionsBloc>.value(value: sharedPending),
+              ChangeNotifierProvider<SelectedAddressNotifier>.value(
+                value: addrNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Scope Activity to addr2 while kSelectedAddress is addr1 -> isolated
+        // BLoCs query addr2 without mutating shared Wallet BLoCs.
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_address_scope_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_scope_addr_$addr2')),
+        );
+        await tester.pumpAndSettle();
+
+        verifyNever(() => sharedLatest.add(any()));
+        verifyNever(() => sharedPending.add(any()));
+      },
+    );
   });
 }

@@ -673,7 +673,7 @@ void main() {
             FlutterSecureCredentialStore.nonInteractiveIOSOptions;
         expect(nonInteractive.accessibility, KeychainAccessibility.passcode);
         expect(nonInteractive.accessControlFlags, isEmpty);
-        expect(nonInteractive.authenticationUIBehavior, 'u_OpF');
+        expect(nonInteractive.authenticationUIBehavior, 'u_AuthUIF');
 
         int localAuthCalls = 0;
         final _FakeBiometricAuthenticator iosAuth =

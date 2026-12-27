@@ -117,7 +117,7 @@ class _MobileAppShellState extends State<MobileAppShell>
   UncollectedPillarRewardsBloc? _ownedUncollectedPillarRewardsBloc;
   UncollectedSentinelRewardsBloc? _ownedUncollectedSentinelRewardsBloc;
   UncollectedStakingRewardsBloc? _ownedUncollectedStakingRewardsBloc;
-  String? _lastUncollectedRewardsAddress;
+  String? _lastUncollectedRewardsKey;
   int _lastReadNotificationRevision = 0;
   bool _notificationsSheetOpen = false;
   late MobilePrivacyScreenService _privacyScreenService =
@@ -533,11 +533,13 @@ class _MobileAppShellState extends State<MobileAppShell>
     }
     _ensureUncollectedRewardBlocs(context);
     final String? activeAddress = kSelectedAddress;
-    if (activeAddress != null &&
-        activeAddress.isNotEmpty &&
-        activeAddress != _lastUncollectedRewardsAddress) {
-      _lastUncollectedRewardsAddress = activeAddress;
-      _fetchUncollectedRewardsForAddress(context, activeAddress);
+    if (activeAddress != null && activeAddress.isNotEmpty) {
+      final String rewardsKey =
+          '$activeAddress|${_activeNetwork.rpcUrl}|${_activeNetwork.chainId}';
+      if (rewardsKey != _lastUncollectedRewardsKey) {
+        _lastUncollectedRewardsKey = rewardsKey;
+        _fetchUncollectedRewardsForAddress(context, activeAddress);
+      }
     }
 
     final List<SingleChildWidget> shellProviders = <SingleChildWidget>[
@@ -596,10 +598,13 @@ class _MobileAppShellState extends State<MobileAppShell>
                         MobileActivityTab(
                           network: _activeNetwork,
                           onRefreshRequested: _handleRefreshRequested,
-                          onScopedRefreshRequested: (String? scopedAddress) =>
-                              _handleRefreshRequested(
-                                activityAddressOverride: scopedAddress,
-                              ),
+                          onScopedRefreshRequested:
+                              widget.onScopedRefreshRequested == null
+                              ? null
+                              : (String? scopedAddress) =>
+                                    _handleRefreshRequested(
+                                      activityAddressOverride: scopedAddress,
+                                    ),
                         )
                       else
                         const SizedBox.shrink(),

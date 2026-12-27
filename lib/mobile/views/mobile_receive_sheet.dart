@@ -164,12 +164,48 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
     return tokens.values.toList(growable: false);
   }
 
+  String? _validateRequestAmount(BuildContext context, Token token) {
+    if (!_showPaymentRequest) {
+      return null;
+    }
+    final String raw = _amountController.text.trim();
+    if (raw.isEmpty) {
+      return null;
+    }
+    final List<String> parts = raw.split('.');
+    if (parts.length > 2) {
+      return context.l10n.enterValidAmount;
+    }
+    final String frac = parts.length == 2 ? parts[1] : '';
+    if (frac.isNotEmpty) {
+      if (token.decimals == 0) {
+        return context.l10n.enterWholeNumberAmount;
+      }
+      if (frac.length > token.decimals) {
+        return context.l10n.inputtedNumberHasTooManyDecimals;
+      }
+    }
+    try {
+      final BigInt parsed = raw.extractDecimals(token.decimals);
+      return parsed > BigInt.zero ? null : context.l10n.enterValidAmount;
+    } on Object {
+      return context.l10n.enterValidAmount;
+    }
+  }
+
   BigInt _parsedRequestAmount(Token token) {
     if (!_showPaymentRequest) {
       return BigInt.zero;
     }
     final String raw = _amountController.text.trim();
     if (raw.isEmpty) {
+      return BigInt.zero;
+    }
+    final List<String> parts = raw.split('.');
+    if (parts.length > 2) {
+      return BigInt.zero;
+    }
+    if (parts.length == 2 && parts[1].length > token.decimals) {
       return BigInt.zero;
     }
     try {
@@ -298,6 +334,10 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
             (Token t) => t.tokenStandard == _requestToken.tokenStandard,
           )
         : kZnnCoin;
+    final String? requestAmountError = _validateRequestAmount(
+      context,
+      selectedRequestToken,
+    );
     final String qrPayload = _activeQrPayload(selectedRequestToken);
     final bool hasPaymentRequestPayload = qrPayload != _selectedAddress;
     final String? displayLabel = _resolvedAddressLabel();
@@ -593,6 +633,8 @@ class _MobileReceiveSheetState extends State<MobileReceiveSheet> {
                         filled: true,
                         fillColor: tokens.surfaceElevated,
                         hintText: context.l10n.amount,
+                        errorText: requestAmountError,
+                        errorMaxLines: 2,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 10,
