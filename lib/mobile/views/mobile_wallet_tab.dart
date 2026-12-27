@@ -1362,9 +1362,7 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
                   : context.l10n.receive,
               compact: true,
               isLoading: isReceiving,
-              onPressed: _isReceiveWorkerBusy()
-                  ? null
-                  : () => unawaited(_receiveSingleBlock(context, block.hash)),
+              onPressed: null,
             ),
         ],
       ),

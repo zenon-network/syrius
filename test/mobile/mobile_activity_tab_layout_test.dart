@@ -45,6 +45,7 @@ void main() {
 
   setUpAll(() {
     registerFallbackValue(const InfiniteListMoreRequested());
+    registerFallbackValue(emptyHash);
   });
 
   setUp(() {
@@ -462,6 +463,83 @@ void main() {
         expect(
           tester.widget<SyriusPillButton>(rowButtonFinder).onPressed,
           isNotNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'refreshes LatestTransactionsBloc with null All-addresses scope even if '
+      'the pending row unmounts while Receive is in flight',
+      (WidgetTester tester) async {
+        final Completer<AccountBlockTemplate?> receiveCompleter =
+            Completer<AccountBlockTemplate?>();
+        final _MockAutoReceiveTxWorker worker = _MockAutoReceiveTxWorker();
+        when(() => worker.running).thenReturn(false);
+        when(() => worker.state).thenReturn(const AutoReceiveTxState());
+        whenListen(worker, const Stream<AutoReceiveTxState>.empty());
+        when(
+          () => worker.autoReceiveTransactionHash(any()),
+        ).thenAnswer((_) => receiveCompleter.future);
+
+        if (sl.isRegistered<AutoReceiveTxWorker>()) {
+          await sl.unregister<AutoReceiveTxWorker>();
+        }
+        sl.registerSingleton<AutoReceiveTxWorker>(worker);
+        addTearDown(() async {
+          if (sl.isRegistered<AutoReceiveTxWorker>()) {
+            await sl.unregister<AutoReceiveTxWorker>();
+          }
+        });
+
+        final AccountBlock pendingBlock = buildTxBlock(
+          amount: '100000000',
+          height: 6,
+        );
+        final InfiniteListState<AccountBlock> pendingState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[pendingBlock],
+            );
+        when(() => pendingBloc.state).thenReturn(pendingState);
+        whenListen(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: pendingState,
+        );
+        final List<InfiniteListEvent> latestEvents = <InfiniteListEvent>[];
+        when(() => latestBloc.add(any())).thenAnswer((Invocation inv) {
+          latestEvents.add(inv.positionalArguments.first as InfiniteListEvent);
+        });
+
+        await pumpActivityTab(tester, viewport: phoneViewports.first);
+        // Switch scope to All addresses, then switch filter to Pending.
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_address_scope_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Pending'));
+        await tester.pumpAndSettle();
+        latestEvents.clear();
+
+        // Start Receive from the pending row, then immediately switch back to
+        // All filter so the pending row unmounts before Receive finishes.
+        await tester.tap(
+          find.byKey(
+            Key('mobile_activity_receive_pending_${pendingBlock.hash}'),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('All'));
+        await tester.pumpAndSettle();
+
+        receiveCompleter.complete(null);
+        await tester.pumpAndSettle();
+
+        expect(
+          latestEvents.whereType<InfiniteListRefreshRequested>().where(
+            (InfiniteListRefreshRequested e) => e.address == null,
+          ),
+          isNotEmpty,
         );
       },
     );

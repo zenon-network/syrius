@@ -1539,6 +1539,85 @@ void main() {
       );
       expect(biometricClearCalls, 1);
     });
+
+    test(
+      'SplashBloc full wallet reset clears cold Android biometric credential '
+      'before wiping the shared-prefs box',
+      () async {
+        const String walletPath = '/app/wallets/only_wallet';
+        final _FakeBiometricAuthenticator androidAuth =
+            _FakeBiometricAuthenticator();
+        final _FakeOsBiometricCredentialStore coldStore =
+            _FakeOsBiometricCredentialStore(isAndroid: true, isIOS: false);
+        final _InMemoryPrefs prefs = _InMemoryPrefs();
+        String? activeWalletPath = walletPath;
+        final DefaultMobileAuthService authService = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          authenticator: androidAuth,
+          credentialStore: coldStore,
+          walletPathProvider: () => activeWalletPath,
+          prefsProvider: () => prefs,
+        );
+
+        expect(
+          await authService.enableBiometricUnlock(
+            password: 'ColdResetPassword1!',
+            localizedReason: 'Enable',
+          ),
+          isTrue,
+        );
+        expect(coldStore.isEmpty, isFalse);
+
+        // Simulate a cold Android restart where the keystore is locked and the
+        // enrollment hint lives only in kSharedPrefsBox.
+        coldStore.androidUnlockedInProcess = false;
+
+        final SplashBloc bloc = SplashBloc(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          clearSharedWalletState: () async {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeHive: () async {},
+          deleteCacheBox: (String boxName) async {
+            if (boxName == kSharedPrefsBox) {
+              prefs.data.clear();
+            }
+          },
+          deleteWeb3Cache: () async {},
+          deleteHtlcDatabase: () async {},
+          deleteLegacyHtlcBoxes: () async {},
+          deleteKeyStoreBox: () async {},
+          closeAndDeleteWalletFile: () async {
+            activeWalletPath = null;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
+          clearBiometricCredentialForWallet: (String? path) =>
+              authService.clearStoredCredential(walletPath: path),
+          getWalletPath: () => activeWalletPath,
+          getSelectedNode: () => null,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<SplashInProgress>(),
+            isA<SplashNavigateTo>(),
+          ]),
+        );
+
+        expect(coldStore.isEmpty, isTrue);
+        expect(coldStore.deleteCalls, greaterThan(0));
+      },
+    );
   });
 
   group('LockTabChild mobile biometric UX', () {

@@ -114,7 +114,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     }
   }
 
-  Future<void> _receivePendingBlock(BuildContext context, Hash hash) async {
+  Future<void> _receivePendingBlock(Hash hash) async {
     final String hashKey = hash.toString();
     if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
@@ -123,7 +123,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     setState(() => _receivingHashes.add(hashKey));
     try {
       await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
-      if (!mounted || !context.mounted) {
+      if (!mounted) {
         return;
       }
       final String? selected = kSelectedAddress;
@@ -442,10 +442,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                                 : () {
                                     Navigator.of(sheetContext).pop();
                                     unawaited(
-                                      _receivePendingBlock(
-                                        context,
-                                        txBlock.hash,
-                                      ),
+                                      _receivePendingBlock(txBlock.hash),
                                     );
                                   },
                           );
@@ -926,7 +923,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                             onPressed: isWorkerBusy
                                 ? null
                                 : () => unawaited(
-                                    _receivePendingBlock(context, txBlock.hash),
+                                    _receivePendingBlock(txBlock.hash),
                                   ),
                           );
                         },

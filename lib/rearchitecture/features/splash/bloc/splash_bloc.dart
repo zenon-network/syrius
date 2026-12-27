@@ -412,6 +412,13 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _deleteKeyStoreBox();
       pending.keyStoreBoxDeleted = true;
     }
+    if (!pending.biometricCleared) {
+      // Clear biometric credentials BEFORE deleting the shared-prefs cache box
+      // so cold Android KeyStore cleanup still observes the persisted
+      // enrollment hint.
+      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
+      pending.biometricCleared = true;
+    }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
       pending.backupStatusCleared = true;
@@ -432,10 +439,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         allowPurgeOrphanedPerWalletDatabases: allowPurgeOrphaned,
       );
       pending.htlcDataDeleted = true;
-    }
-    if (!pending.biometricCleared) {
-      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
-      pending.biometricCleared = true;
     }
     if (!pending.web3CacheDeleted) {
       final bool allowPurgeOrphaned =
