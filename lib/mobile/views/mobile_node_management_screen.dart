@@ -700,48 +700,81 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
                     ? null
                     : () => _applyChainId(context, bloc, state, 3),
               ),
-              SizedBox(
-                width: 128,
-                height: 36,
-                child: TextField(
-                  key: const Key('mobile_custom_chain_id_field'),
-                  controller: _customChainIdController,
-                  enabled: !isBusy,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: <TextInputFormatter>[
-                    FilteringTextInputFormatter.digitsOnly,
-                  ],
-                  style: tokens.monoStyle(
-                    fontSize: 12.5,
-                    color: tokens.textPrimary,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  SizedBox(
+                    width: 112,
+                    height: 36,
+                    child: TextField(
+                      key: const Key('mobile_custom_chain_id_field'),
+                      controller: _customChainIdController,
+                      enabled: !isBusy,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      style: tokens.monoStyle(
+                        fontSize: 12.5,
+                        color: tokens.textPrimary,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (String value) {
+                        final int? nextId = int.tryParse(value.trim());
+                        if (nextId != null && nextId > 0) {
+                          _applyChainId(context, bloc, state, nextId);
+                          _customChainIdController.clear();
+                        }
+                      },
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: tokens.surfaceElevated,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        hintText: context.l10n.customId,
+                        hintStyle: TextStyle(
+                          fontSize: 12,
+                          color: tokens.textMuted,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: tokens.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: tokens.borderStrong),
+                        ),
+                      ),
+                    ),
                   ),
-                  onSubmitted: (String value) {
-                    final int? nextId = int.tryParse(value.trim());
-                    if (nextId != null && nextId > 0) {
-                      _applyChainId(context, bloc, state, nextId);
-                      _customChainIdController.clear();
-                    }
-                  },
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: tokens.surfaceElevated,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    hintText: context.l10n.customId,
-                    hintStyle: TextStyle(fontSize: 12, color: tokens.textMuted),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: tokens.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: tokens.borderStrong),
-                    ),
+                  const SizedBox(width: 6),
+                  Builder(
+                    builder: (BuildContext btnContext) {
+                      final int? parsed = int.tryParse(
+                        _customChainIdController.text.trim(),
+                      );
+                      final bool canApply =
+                          !isBusy &&
+                          parsed != null &&
+                          parsed > 0 &&
+                          parsed != state.clientChainId;
+                      return SyriusPillButton(
+                        key: const Key('mobile_custom_chain_id_apply_button'),
+                        label: btnContext.l10n.confirm,
+                        compact: true,
+                        onPressed: canApply
+                            ? () {
+                                _applyChainId(btnContext, bloc, state, parsed);
+                                _customChainIdController.clear();
+                              }
+                            : null,
+                      );
+                    },
                   ),
-                ),
+                ],
               ),
             ],
           ),

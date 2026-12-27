@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
@@ -97,9 +98,21 @@ class _FakeOsBiometricCredentialStore extends _InMemoryCredentialStore
       isAndroid && !androidUnlockedInProcess;
 
   @override
-  Future<bool> containsKey({required String key}) {
+  Future<bool> containsKey({required String key}) async {
     containsKeyCalls += 1;
-    return super.containsKey(key: key);
+    final bool exists = await super.containsKey(key: key);
+    if (isAndroid) {
+      androidUnlockedInProcess = true;
+    }
+    return exists;
+  }
+
+  @override
+  Future<void> delete({required String key}) async {
+    await super.delete(key: key);
+    if (isAndroid) {
+      androidUnlockedInProcess = true;
+    }
   }
 
   @override
@@ -1667,6 +1680,137 @@ void main() {
         } finally {
           await unlockBloc.close();
         }
+      },
+    );
+
+    test(
+      'cold Android delete marks storage unlocked so subsequent wallet '
+      'retrieval still enforces local_auth prompt',
+      () async {
+        int localAuthCalls = 0;
+        final _FakeBiometricAuthenticator androidAuth =
+            _FakeBiometricAuthenticator()..onAuthenticate = (_) async {
+              localAuthCalls += 1;
+              return true;
+            };
+        final _FakeOsBiometricCredentialStore store =
+            _FakeOsBiometricCredentialStore(isAndroid: true, isIOS: false);
+        final _InMemoryPrefs prefs = _InMemoryPrefs();
+        String activeWallet = '/app/wallets/walletA';
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          authenticator: androidAuth,
+          credentialStore: store,
+          walletPathProvider: () => activeWallet,
+          prefsProvider: () => prefs,
+        );
+
+        await service.enableBiometricUnlock(
+          password: 'PasswordA1!',
+          localizedReason: 'Enable A',
+        );
+        activeWallet = '/app/wallets/walletB';
+        await service.enableBiometricUnlock(
+          password: 'PasswordB1!',
+          localizedReason: 'Enable B',
+        );
+
+        // Simulate cold process restart, delete walletA credential, then
+        // retrieve walletB credential: local_auth must still be invoked!
+        store.androidUnlockedInProcess = false;
+        localAuthCalls = 0;
+        await service.clearStoredCredential(walletPath: '/app/wallets/walletA');
+        expect(store.androidUnlockedInProcess, isTrue);
+
+        final BiometricAuthResult result = await service
+            .authenticateAndRetrievePassword(localizedReason: 'Unlock B');
+        expect(
+          result,
+          isA<BiometricAuthSuccess>().having(
+            (BiometricAuthSuccess s) => s.password,
+            'password',
+            'PasswordB1!',
+          ),
+        );
+        expect(localAuthCalls, 1);
+      },
+    );
+
+    test(
+      'enableBiometricUnlock rolls back credential and returns false if '
+      'enrollment hint write fails',
+      () async {
+        final _InMemoryCredentialStore store = _InMemoryCredentialStore();
+        final _FakeBiometricAuthenticator auth = _FakeBiometricAuthenticator();
+        final _MockSharedPrefsService failingPrefs = _MockSharedPrefsService();
+        when(
+          () => failingPrefs.get(
+            any(),
+            defaultValue: any(named: 'defaultValue'),
+          ),
+        ).thenReturn(false);
+        when(() => failingPrefs.put(any(), any()))
+            .thenThrow(StateError('disk full'));
+
+        final DefaultMobileAuthService service = DefaultMobileAuthService(
+          capabilities: const RuntimePlatformCapabilities.android(),
+          authenticator: auth,
+          credentialStore: store,
+          walletPathProvider: () => '/app/wallets/main',
+          prefsProvider: () => failingPrefs,
+        );
+
+        expect(
+          await service.enableBiometricUnlock(
+            password: 'SecretPassword1!',
+            localizedReason: 'Enable',
+          ),
+          isFalse,
+        );
+        expect(store.isEmpty, isTrue);
+      },
+    );
+
+    test(
+      'MobilePrivacyScreenService owner-scoped capture protection prevents '
+      'stale screen release from clearing replacement screen protection',
+      () async {
+        final List<bool> calls = <bool>[];
+        final Completer<void> firstEnable = Completer<void>();
+        int enableCount = 0;
+        final MobilePrivacyScreenService service = MobilePrivacyScreenService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          applySecureCaptureProtection: ({required bool enabled}) async {
+            calls.add(enabled);
+            if (enabled && ++enableCount == 1) {
+              await firstEnable.future;
+            }
+          },
+        );
+
+        final Object ownerA = Object();
+        final Object ownerB = Object();
+
+        // Owner A starts acquiring protection, Owner B acquires protection
+        // before Owner A disposes, then Owner A's stale enable completes —
+        // must NOT send enabled=false while Owner B holds protection!
+        final Future<bool> acquireA = service.acquireSecureCaptureProtection(
+          ownerA,
+        );
+        final bool acquiredB = await service.acquireSecureCaptureProtection(
+          ownerB,
+        );
+        expect(acquiredB, isTrue);
+        await service.releaseSecureCaptureProtection(ownerA);
+
+        // Stale enable for Owner A now finishes — must NOT send enabled=false!
+        firstEnable.complete();
+        expect(await acquireA, isFalse);
+        expect(calls, <bool>[true, true]);
+
+        // Releasing Owner B now cleanly sends enabled=false.
+        expect(await service.releaseSecureCaptureProtection(ownerB), isTrue);
+        expect(calls, <bool>[true, true, false]);
       },
     );
   });

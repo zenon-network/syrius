@@ -86,23 +86,22 @@ class MobileNotificationOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!TickerMode.valuesOf(context).enabled ||
-        !_hasNotificationsBloc(context)) {
-      return child;
-    }
+    final bool showBanner =
+        TickerMode.valuesOf(context).enabled && _hasNotificationsBloc(context);
     return Stack(
       children: <Widget>[
         Positioned.fill(child: child),
-        Positioned(
-          top: topInset,
-          left: 12,
-          right: 12,
-          child: NotificationWidget(
-            key: const Key('mobile_notification_banner'),
-            popBeforeSeeMoreIsPressed: false,
-            onSeeMorePressed: onSeeMorePressed,
+        if (showBanner)
+          Positioned(
+            top: topInset,
+            left: 12,
+            right: 12,
+            child: NotificationWidget(
+              key: const Key('mobile_notification_banner'),
+              popBeforeSeeMoreIsPressed: false,
+              onSeeMorePressed: onSeeMorePressed,
+            ),
           ),
-        ),
       ],
     );
   }

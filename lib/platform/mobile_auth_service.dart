@@ -195,10 +195,16 @@ final class FlutterSecureCredentialStore implements OsBiometricCredentialStore {
       _caps.isAndroid && !_androidStorageUnlockedInProcess;
 
   @override
-  Future<bool> containsKey({required String key}) => _storage.containsKey(
-    key: key,
-    iOptions: _caps.isIOS ? nonInteractiveIOSOptions : null,
-  );
+  Future<bool> containsKey({required String key}) async {
+    final bool exists = await _storage.containsKey(
+      key: key,
+      iOptions: _caps.isIOS ? nonInteractiveIOSOptions : null,
+    );
+    if (_caps.isAndroid) {
+      _androidStorageUnlockedInProcess = true;
+    }
+    return exists;
+  }
 
   @override
   Future<String?> read({required String key}) async {
@@ -227,10 +233,15 @@ final class FlutterSecureCredentialStore implements OsBiometricCredentialStore {
   }
 
   @override
-  Future<void> delete({required String key}) => _storage.delete(
-    key: key,
-    iOptions: _caps.isIOS ? nonInteractiveIOSOptions : null,
-  );
+  Future<void> delete({required String key}) async {
+    await _storage.delete(
+      key: key,
+      iOptions: _caps.isIOS ? nonInteractiveIOSOptions : null,
+    );
+    if (_caps.isAndroid) {
+      _androidStorageUnlockedInProcess = true;
+    }
+  }
 }
 
 /// Manages optional biometric wallet unlock backed by OS secure storage.
@@ -331,16 +342,17 @@ final class DefaultMobileAuthService implements MobileAuthService {
     }
   }
 
-  Future<void> _writeEnrollmentHint(
+  Future<bool> _writeEnrollmentHint(
     bool enrolled, [
     String? walletPathOverride,
   ]) async {
     final SharedPrefsService? prefs = _activePrefs();
     if (prefs == null) {
-      return;
+      return true;
     }
     try {
       await prefs.put(_enrollmentHintKey(walletPathOverride), enrolled);
+      return true;
     } on Object catch (error, stackTrace) {
       _logger.log(
         Level.WARNING,
@@ -348,6 +360,7 @@ final class DefaultMobileAuthService implements MobileAuthService {
         error,
         stackTrace,
       );
+      return false;
     }
   }
 
@@ -452,7 +465,9 @@ final class DefaultMobileAuthService implements MobileAuthService {
         osStore.promptsOsBiometricOnContainsKey &&
         _activePrefs() != null) {
       // Avoid waking cold Android KeyStore BiometricPrompt merely to read a
-      // UI toggle or lock-screen button state.
+      // UI toggle or lock-screen button state. `enableBiometricUnlock` rolls
+      // back storage if the hint write fails, so enrolled Android wallets
+      // always carry `enrollmentHint == true`.
       return enrollmentHint == true;
     }
     try {
@@ -504,7 +519,22 @@ final class DefaultMobileAuthService implements MobileAuthService {
         }
       }
       final String scopedKey = _resolvedStorageKey();
-      await _credentialStore.write(key: scopedKey, value: password);
+      final bool? previousHint = _readEnrollmentHint();
+      // Persist the enrollment hint before writing to secure storage so no
+      // crash or prefs write failure can ever leave an un-hinted Android
+      // KeyStore credential behind.
+      final bool hintSaved = await _writeEnrollmentHint(true);
+      if (!hintSaved) {
+        return false;
+      }
+      try {
+        await _credentialStore.write(key: scopedKey, value: password);
+      } on Object {
+        if (previousHint != true) {
+          await _writeEnrollmentHint(false);
+        }
+        rethrow;
+      }
       if (scopedKey != _storageKey) {
         // Remove any legacy unscoped credential when migrating to wallet scope.
         try {
@@ -513,7 +543,6 @@ final class DefaultMobileAuthService implements MobileAuthService {
           // Best-effort legacy key cleanup.
         }
       }
-      await _writeEnrollmentHint(true);
       return true;
     } on Object catch (error, stackTrace) {
       _logger.log(
@@ -540,6 +569,10 @@ final class DefaultMobileAuthService implements MobileAuthService {
         _activePrefs() != null) {
       final bool? scopedHint = _readEnrollmentHint(walletPath);
       final bool? legacyHint = _readEnrollmentHint('');
+      // Avoid waking cold Android KeyStore BiometricPrompt when no enrollment
+      // has ever been persisted (`enableBiometricUnlock` enforces writing
+      // `true` before returning success, rolling back storage if persistence
+      // fails).
       if (scopedHint != true && legacyHint != true) {
         await _writeEnrollmentHint(false, walletPath);
         return;
@@ -600,10 +633,11 @@ final class DefaultMobileAuthService implements MobileAuthService {
 
       final String scopedKey = _resolvedStorageKey();
       final OsBiometricCredentialStore? osStore = _osBiometricStore;
+      final bool? enrollmentHint = _readEnrollmentHint();
       if (osStore != null &&
           osStore.promptsOsBiometricOnContainsKey &&
           _activePrefs() != null) {
-        if (_readEnrollmentHint() != true) {
+        if (enrollmentHint != true) {
           return const BiometricAuthInvalidated();
         }
       } else {
@@ -633,6 +667,9 @@ final class DefaultMobileAuthService implements MobileAuthService {
       if (storedPassword == null || storedPassword.isEmpty) {
         await _clearStoredCredentialBestEffort();
         return const BiometricAuthInvalidated();
+      }
+      if (enrollmentHint == null) {
+        await _writeEnrollmentHint(true);
       }
 
       return BiometricAuthSuccess(storedPassword);

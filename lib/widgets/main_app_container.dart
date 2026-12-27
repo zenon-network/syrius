@@ -1720,6 +1720,13 @@ class _MainAppContainerState extends State<MainAppContainer>
           );
         }
       }
+      if (sl.isRegistered<PlasmaStatsBloc>() &&
+          kDefaultAddressList.isNotEmpty) {
+        final PlasmaStatsBloc plasmaBloc = sl<PlasmaStatsBloc>();
+        if (!plasmaBloc.isClosed) {
+          plasmaBloc.add(const InfiniteListRefreshRequested());
+        }
+      }
     } else if (kSelectedAddress != null && kSelectedAddress!.isNotEmpty) {
       requestInitialTransactionsForAddress(kSelectedAddress);
     }
@@ -1730,12 +1737,6 @@ class _MainAppContainerState extends State<MainAppContainer>
           addresses: kDefaultAddressList.whereType<String>().toList(),
         ),
       );
-    }
-    if (sl.isRegistered<PlasmaStatsBloc>() && kDefaultAddressList.isNotEmpty) {
-      final PlasmaStatsBloc plasmaBloc = sl<PlasmaStatsBloc>();
-      if (!plasmaBloc.isClosed) {
-        plasmaBloc.add(const InfiniteListRefreshRequested());
-      }
     }
   }
 

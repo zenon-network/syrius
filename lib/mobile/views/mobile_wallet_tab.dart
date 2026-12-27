@@ -1119,12 +1119,37 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
     }
   }
 
+  bool _isReceiveWorkerBusy() {
+    if (_receivingHashes.isNotEmpty) {
+      return true;
+    }
+    if (!sl.isRegistered<AutoReceiveTxWorker>()) {
+      return false;
+    }
+    try {
+      return sl<AutoReceiveTxWorker>().running;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<void> _toggleAutoReceive(bool enabled) async {
     try {
       await sharedPrefsService?.put(kAutoReceiveKey, enabled);
       if (sl.isRegistered<AutoReceiveTxWorker>()) {
         if (enabled) {
-          unawaited(sl<AutoReceiveTxWorker>().autoReceive());
+          unawaited(
+            () async {
+              try {
+                await NodeUtils.getUnreceivedTransactions();
+                if (sl.isRegistered<AutoReceiveTxWorker>()) {
+                  await sl<AutoReceiveTxWorker>().autoReceive();
+                }
+              } on Object {
+                // Best-effort post-toggle sweep; worker logs & reports errors.
+              }
+            }(),
+          );
         } else {
           sl<AutoReceiveTxWorker>().clearPool();
         }
@@ -1144,8 +1169,7 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
 
   Future<void> _receiveSingleBlock(BuildContext context, Hash hash) async {
     final String hashKey = hash.toString();
-    if (_receivingHashes.contains(hashKey) ||
-        !sl.isRegistered<AutoReceiveTxWorker>()) {
+    if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
     }
     setState(() => _receivingHashes.add(hashKey));
@@ -1174,6 +1198,13 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
           context,
         )?.add(MultipleBalanceFetch(addresses: allAddresses));
       }
+    } on Object catch (error) {
+      unawaited(
+        NotificationUtils.sendNotificationError(
+          error,
+          mounted ? context.l10n.receive : 'Receive',
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _receivingHashes.remove(hashKey));
@@ -1310,7 +1341,7 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
             label: isReceiving ? context.l10n.receiving : context.l10n.receive,
             compact: true,
             isLoading: isReceiving,
-            onPressed: isReceiving
+            onPressed: _isReceiveWorkerBusy()
                 ? null
                 : () => unawaited(_receiveSingleBlock(context, block.hash)),
           ),

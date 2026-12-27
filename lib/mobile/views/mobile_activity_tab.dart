@@ -64,6 +64,19 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
       if (nav != null &&
           _allAddresses != nav.dashboardAllAddressesFilter.value) {
         _allAddresses = nav.dashboardAllAddressesFilter.value;
+        _lastRequestedLatestData = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) {
+            return;
+          }
+          try {
+            context.read<LatestTransactionsBloc>().add(
+              InfiniteListRefreshRequested(address: _latestQueryAddress()),
+            );
+          } on Object {
+            // Optional in isolated widget tests without LatestTransactionsBloc.
+          }
+        });
       }
     }
   }
@@ -87,10 +100,23 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     super.dispose();
   }
 
+  bool _isReceiveWorkerBusy() {
+    if (_receivingHashes.isNotEmpty) {
+      return true;
+    }
+    if (!sl.isRegistered<AutoReceiveTxWorker>()) {
+      return false;
+    }
+    try {
+      return sl<AutoReceiveTxWorker>().running;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<void> _receivePendingBlock(BuildContext context, Hash hash) async {
     final String hashKey = hash.toString();
-    if (_receivingHashes.contains(hashKey) ||
-        !sl.isRegistered<AutoReceiveTxWorker>()) {
+    if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
     }
     setState(() => _receivingHashes.add(hashKey));
@@ -116,6 +142,13 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
           MultipleBalanceFetch(addresses: allAddresses),
         );
       }
+    } on Object catch (error) {
+      unawaited(
+        NotificationUtils.sendNotificationError(
+          error,
+          mounted ? context.l10n.receive : 'Receive',
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _receivingHashes.remove(hashKey));
@@ -397,7 +430,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                     height: 42,
                     expanded: true,
                     isLoading: _receivingHashes.contains(hash),
-                    onPressed: _receivingHashes.contains(hash)
+                    onPressed: _isReceiveWorkerBusy()
                         ? null
                         : () {
                             Navigator.of(sheetContext).pop();
@@ -867,8 +900,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                     isLoading: _receivingHashes.contains(
                       txBlock.hash.toString(),
                     ),
-                    onPressed:
-                        _receivingHashes.contains(txBlock.hash.toString())
+                    onPressed: _isReceiveWorkerBusy()
                         ? null
                         : () => unawaited(
                             _receivePendingBlock(context, txBlock.hash),

@@ -248,6 +248,8 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     }
   }
 
+  final Object _secureCaptureOwner = Object();
+
   Future<void> _activateSeedRevealProtection(BuildContext context) async {
     final int generation = ++_revealGeneration;
     if (!_caps.isMobile) {
@@ -261,11 +263,13 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
 
     _secureCaptureActive = true;
     final bool protected = await _privacyScreenService
-        .setSecureCaptureProtection(enabled: true);
+        .acquireSecureCaptureProtection(_secureCaptureOwner);
     if (!mounted || generation != _revealGeneration) {
-      if (protected && !_secureCaptureActive) {
+      if (protected) {
         unawaited(
-          _privacyScreenService.setSecureCaptureProtection(enabled: false),
+          _privacyScreenService.releaseSecureCaptureProtection(
+            _secureCaptureOwner,
+          ),
         );
       }
       return;
@@ -302,7 +306,9 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     if (_secureCaptureActive) {
       _secureCaptureActive = false;
       unawaited(
-        _privacyScreenService.setSecureCaptureProtection(enabled: false),
+        _privacyScreenService.releaseSecureCaptureProtection(
+          _secureCaptureOwner,
+        ),
       );
     }
   }
@@ -368,12 +374,22 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
               : _isForegroundReadyForReveal(
                   WidgetsBinding.instance.lifecycleState,
                 );
-          if (!context.mounted ||
-              _backgroundedDuringBiometric ||
-              !resumed ||
+          if (!context.mounted) {
+            return;
+          }
+          if (_backgroundedDuringBiometric) {
+            return;
+          }
+          if (!resumed ||
               !_isForegroundReadyForReveal(
                 WidgetsBinding.instance.lifecycleState,
               )) {
+            if (_caps.isMobile) {
+              unawaited(HapticFeedback.heavyImpact());
+            }
+            setState(() {
+              _biometricNotice = context.l10n.biometricAuthenticationFailed;
+            });
             return;
           }
           context.read<DumpMnemonicBloc>().add(
