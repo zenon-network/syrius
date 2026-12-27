@@ -8,6 +8,15 @@ allprojects {
             url = uri("https://maven-central.storage-download.googleapis.com/maven2")
         }
         mavenCentral()
+        // Scoped JitPack repository required by walletconnect_pay's
+        // yttrium-wcpay Android artifact (restricts JitPack resolution solely
+        // to that group).
+        maven {
+            url = uri("https://jitpack.io")
+            content {
+                includeGroup("com.github.reown-com.yttrium")
+            }
+        }
     }
 }
 
