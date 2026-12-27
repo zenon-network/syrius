@@ -248,7 +248,7 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     }
   }
 
-  final Object _secureCaptureOwner = Object();
+  Object? _activeSecureCaptureOwner;
 
   Future<void> _activateSeedRevealProtection(BuildContext context) async {
     final int generation = ++_revealGeneration;
@@ -261,15 +261,24 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
       return;
     }
 
+    final Object? previousOwner = _activeSecureCaptureOwner;
+    final Object captureOwner = Object();
+    _activeSecureCaptureOwner = captureOwner;
     _secureCaptureActive = true;
-    final bool protected = await _privacyScreenService
-        .acquireSecureCaptureProtection(_secureCaptureOwner);
-    if (!mounted || generation != _revealGeneration) {
+    final Future<bool> acquireFuture = _privacyScreenService
+        .acquireSecureCaptureProtection(captureOwner);
+    if (previousOwner != null) {
+      unawaited(
+        _privacyScreenService.releaseSecureCaptureProtection(previousOwner),
+      );
+    }
+    final bool protected = await acquireFuture;
+    if (!mounted ||
+        generation != _revealGeneration ||
+        !identical(_activeSecureCaptureOwner, captureOwner)) {
       if (protected) {
         unawaited(
-          _privacyScreenService.releaseSecureCaptureProtection(
-            _secureCaptureOwner,
-          ),
+          _privacyScreenService.releaseSecureCaptureProtection(captureOwner),
         );
       }
       return;
@@ -303,13 +312,13 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     _captureProtectionVerified = false;
     unawaited(_screenshotSubscription?.cancel());
     _screenshotSubscription = null;
-    if (_secureCaptureActive) {
+    final Object? owner = _activeSecureCaptureOwner;
+    _activeSecureCaptureOwner = null;
+    if (_secureCaptureActive || owner != null) {
       _secureCaptureActive = false;
-      unawaited(
-        _privacyScreenService.releaseSecureCaptureProtection(
-          _secureCaptureOwner,
-        ),
-      );
+      if (owner != null) {
+        unawaited(_privacyScreenService.releaseSecureCaptureProtection(owner));
+      }
     }
   }
 

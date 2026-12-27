@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -28,6 +29,9 @@ class _MockPendingTransactionsBloc
 class _MockNodeManagementBloc
     extends MockBloc<NodeManagementEvent, NodeManagementState>
     implements NodeManagementBloc {}
+
+class _MockAutoReceiveTxWorker extends MockCubit<AutoReceiveTxState>
+    implements AutoReceiveTxWorker {}
 
 void main() {
   const String primaryAddress = 'z1qxemdeddedxt0kenxxxxxxxxxxxxxxxxh9amk0';
@@ -375,6 +379,92 @@ void main() {
         hasLength(2),
       );
     });
+
+    testWidgets(
+      're-enables pending Receive controls on rows and detail sheet when '
+      'AutoReceiveTxWorker finishes',
+      (WidgetTester tester) async {
+        final _MockAutoReceiveTxWorker worker = _MockAutoReceiveTxWorker();
+        final StreamController<AutoReceiveTxState> workerStates =
+            StreamController<AutoReceiveTxState>.broadcast();
+        addTearDown(workerStates.close);
+        bool running = true;
+        when(() => worker.running).thenAnswer((_) => running);
+        when(() => worker.state).thenAnswer(
+          (_) => AutoReceiveTxState(isRunning: running),
+        );
+        when(() => worker.stream).thenAnswer((_) => workerStates.stream);
+
+        if (sl.isRegistered<AutoReceiveTxWorker>()) {
+          await sl.unregister<AutoReceiveTxWorker>();
+        }
+        sl.registerSingleton<AutoReceiveTxWorker>(worker);
+        addTearDown(() async {
+          if (sl.isRegistered<AutoReceiveTxWorker>()) {
+            await sl.unregister<AutoReceiveTxWorker>();
+          }
+        });
+
+        final AccountBlock pendingBlock = buildTxBlock(
+          amount: '100000000',
+          height: 5,
+        );
+        final InfiniteListState<AccountBlock> pendingState =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[pendingBlock],
+            );
+        when(() => pendingBloc.state).thenReturn(pendingState);
+        whenListen(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: pendingState,
+        );
+
+        await pumpActivityTab(tester, viewport: phoneViewports.first);
+        await tester.tap(find.text('Pending'));
+        await tester.pumpAndSettle();
+
+        final Finder rowButtonFinder = find.byKey(
+          Key('mobile_activity_receive_pending_${pendingBlock.hash}'),
+        );
+        expect(rowButtonFinder, findsOneWidget);
+        expect(
+          tester.widget<SyriusPillButton>(rowButtonFinder).onPressed,
+          isNull,
+        );
+
+        // Open the pending transaction detail sheet while the worker is busy.
+        await tester.tap(find.text('Pending').last);
+        await tester.pumpAndSettle();
+        final Finder detailButtonFinder = find.byKey(
+          const Key('mobile_activity_detail_receive_button'),
+        );
+        expect(detailButtonFinder, findsOneWidget);
+        expect(
+          tester.widget<SyriusGradientButton>(detailButtonFinder).onPressed,
+          isNull,
+        );
+
+        // Worker finishes -> detail sheet Receive button reactively re-enables.
+        running = false;
+        workerStates.add(const AutoReceiveTxState());
+        await tester.pump();
+        await tester.pump();
+        expect(
+          tester.widget<SyriusGradientButton>(detailButtonFinder).onPressed,
+          isNotNull,
+        );
+
+        // Close sheet -> inline row Receive button is also enabled.
+        Navigator.of(tester.element(detailButtonFinder)).pop();
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<SyriusPillButton>(rowButtonFinder).onPressed,
+          isNotNull,
+        );
+      },
+    );
   });
 
   group('MobileNodeManagementScreen status badge alignment', () {

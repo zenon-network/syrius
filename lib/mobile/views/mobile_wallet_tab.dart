@@ -1172,6 +1172,7 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
     if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
     }
+    final String receiveLabel = context.l10n.receive;
     setState(() => _receivingHashes.add(hashKey));
     try {
       await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
@@ -1199,12 +1200,7 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
         )?.add(MultipleBalanceFetch(addresses: allAddresses));
       }
     } on Object catch (error) {
-      unawaited(
-        NotificationUtils.sendNotificationError(
-          error,
-          mounted ? context.l10n.receive : 'Receive',
-        ),
-      );
+      unawaited(NotificationUtils.sendNotificationError(error, receiveLabel));
     } finally {
       if (mounted) {
         setState(() => _receivingHashes.remove(hashKey));
@@ -1336,15 +1332,40 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
             ),
           ),
           const SizedBox(width: 8),
-          SyriusPillButton(
-            key: Key('mobile_wallet_receive_pending_${block.hash}'),
-            label: isReceiving ? context.l10n.receiving : context.l10n.receive,
-            compact: true,
-            isLoading: isReceiving,
-            onPressed: _isReceiveWorkerBusy()
-                ? null
-                : () => unawaited(_receiveSingleBlock(context, block.hash)),
-          ),
+          if (sl.isRegistered<AutoReceiveTxWorker>())
+            BlocBuilder<AutoReceiveTxWorker, AutoReceiveTxState>(
+              bloc: sl<AutoReceiveTxWorker>(),
+              builder:
+                  (BuildContext buttonContext, AutoReceiveTxState workerState) {
+                    final bool isWorkerBusy =
+                        workerState.isRunning || _isReceiveWorkerBusy();
+                    return SyriusPillButton(
+                      key: Key('mobile_wallet_receive_pending_${block.hash}'),
+                      label: isReceiving
+                          ? buttonContext.l10n.receiving
+                          : buttonContext.l10n.receive,
+                      compact: true,
+                      isLoading: isReceiving,
+                      onPressed: isWorkerBusy
+                          ? null
+                          : () => unawaited(
+                              _receiveSingleBlock(context, block.hash),
+                            ),
+                    );
+                  },
+            )
+          else
+            SyriusPillButton(
+              key: Key('mobile_wallet_receive_pending_${block.hash}'),
+              label: isReceiving
+                  ? context.l10n.receiving
+                  : context.l10n.receive,
+              compact: true,
+              isLoading: isReceiving,
+              onPressed: _isReceiveWorkerBusy()
+                  ? null
+                  : () => unawaited(_receiveSingleBlock(context, block.hash)),
+            ),
         ],
       ),
     );

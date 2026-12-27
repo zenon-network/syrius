@@ -119,6 +119,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
     if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
       return;
     }
+    final String receiveLabel = context.l10n.receive;
     setState(() => _receivingHashes.add(hashKey));
     try {
       await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
@@ -143,12 +144,7 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
         );
       }
     } on Object catch (error) {
-      unawaited(
-        NotificationUtils.sendNotificationError(
-          error,
-          mounted ? context.l10n.receive : 'Receive',
-        ),
-      );
+      unawaited(NotificationUtils.sendNotificationError(error, receiveLabel));
     } finally {
       if (mounted) {
         setState(() => _receivingHashes.remove(hashKey));
@@ -421,23 +417,39 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                 if (isPending &&
                     sl.isRegistered<AutoReceiveTxWorker>()) ...<Widget>[
                   const SizedBox(height: 16),
-                  SyriusGradientButton(
-                    key: const Key('mobile_activity_detail_receive_button'),
-                    label: _receivingHashes.contains(hash)
-                        ? context.l10n.receiving
-                        : context.l10n.receive,
-                    icon: Icons.arrow_downward_rounded,
-                    height: 42,
-                    expanded: true,
-                    isLoading: _receivingHashes.contains(hash),
-                    onPressed: _isReceiveWorkerBusy()
-                        ? null
-                        : () {
-                            Navigator.of(sheetContext).pop();
-                            unawaited(
-                              _receivePendingBlock(context, txBlock.hash),
-                            );
-                          },
+                  BlocBuilder<AutoReceiveTxWorker, AutoReceiveTxState>(
+                    bloc: sl<AutoReceiveTxWorker>(),
+                    builder:
+                        (
+                          BuildContext buttonContext,
+                          AutoReceiveTxState workerState,
+                        ) {
+                          final bool isWorkerBusy =
+                              workerState.isRunning || _isReceiveWorkerBusy();
+                          return SyriusGradientButton(
+                            key: const Key(
+                              'mobile_activity_detail_receive_button',
+                            ),
+                            label: _receivingHashes.contains(hash)
+                                ? buttonContext.l10n.receiving
+                                : buttonContext.l10n.receive,
+                            icon: Icons.arrow_downward_rounded,
+                            height: 42,
+                            expanded: true,
+                            isLoading: _receivingHashes.contains(hash),
+                            onPressed: isWorkerBusy
+                                ? null
+                                : () {
+                                    Navigator.of(sheetContext).pop();
+                                    unawaited(
+                                      _receivePendingBlock(
+                                        context,
+                                        txBlock.hash,
+                                      ),
+                                    );
+                                  },
+                          );
+                        },
                   ),
                 ],
                 const SizedBox(height: 18),
@@ -891,20 +903,33 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  SyriusPillButton(
-                    key: Key('mobile_activity_receive_pending_${txBlock.hash}'),
-                    label: _receivingHashes.contains(txBlock.hash.toString())
-                        ? context.l10n.receiving
-                        : context.l10n.receive,
-                    compact: true,
-                    isLoading: _receivingHashes.contains(
-                      txBlock.hash.toString(),
-                    ),
-                    onPressed: _isReceiveWorkerBusy()
-                        ? null
-                        : () => unawaited(
-                            _receivePendingBlock(context, txBlock.hash),
-                          ),
+                  BlocBuilder<AutoReceiveTxWorker, AutoReceiveTxState>(
+                    bloc: sl<AutoReceiveTxWorker>(),
+                    builder:
+                        (
+                          BuildContext buttonContext,
+                          AutoReceiveTxState workerState,
+                        ) {
+                          final bool isWorkerBusy =
+                              workerState.isRunning || _isReceiveWorkerBusy();
+                          final bool isReceivingThis = _receivingHashes
+                              .contains(txBlock.hash.toString());
+                          return SyriusPillButton(
+                            key: Key(
+                              'mobile_activity_receive_pending_${txBlock.hash}',
+                            ),
+                            label: isReceivingThis
+                                ? buttonContext.l10n.receiving
+                                : buttonContext.l10n.receive,
+                            compact: true,
+                            isLoading: isReceivingThis,
+                            onPressed: isWorkerBusy
+                                ? null
+                                : () => unawaited(
+                                    _receivePendingBlock(context, txBlock.hash),
+                                  ),
+                          );
+                        },
                   ),
                 ],
               )

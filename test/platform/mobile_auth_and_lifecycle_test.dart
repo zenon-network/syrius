@@ -1813,5 +1813,44 @@ void main() {
         expect(calls, <bool>[true, true, false]);
       },
     );
+
+    test(
+      'MobilePrivacyScreenService disables native capture protection when a '
+      'failed acquisition removes the last remaining owner',
+      () async {
+        final List<bool> calls = <bool>[];
+        final Completer<void> secondEnable = Completer<void>();
+        int enableCount = 0;
+        final MobilePrivacyScreenService service = MobilePrivacyScreenService(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          applySecureCaptureProtection: ({required bool enabled}) async {
+            calls.add(enabled);
+            if (enabled && ++enableCount == 2) {
+              await secondEnable.future;
+              throw StateError('native channel failed');
+            }
+          },
+        );
+
+        final Object ownerA = Object();
+        final Object ownerB = Object();
+
+        expect(await service.acquireSecureCaptureProtection(ownerA), isTrue);
+        final Future<bool> acquireB = service.acquireSecureCaptureProtection(
+          ownerB,
+        );
+        // Release ownerA while ownerB's acquisition is still in flight;
+        // protection stays on because ownerB is still registered.
+        expect(await service.releaseSecureCaptureProtection(ownerA), isTrue);
+        expect(calls, <bool>[true, true]);
+
+        // OwnerB's acquisition now fails, removing the last owner — native
+        // protection must be reconciled back to disabled.
+        secondEnable.complete();
+        expect(await acquireB, isFalse);
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, <bool>[true, true, false]);
+      },
+    );
   });
 }

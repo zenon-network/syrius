@@ -168,6 +168,9 @@ class MobilePrivacyScreenService {
     final bool protected = await setSecureCaptureProtection(enabled: true);
     if (!protected) {
       _secureCaptureOwners.remove(owner);
+      if (_secureCaptureOwners.isEmpty) {
+        unawaited(setSecureCaptureProtection(enabled: false));
+      }
       return false;
     }
     if (!_secureCaptureOwners.contains(owner)) {

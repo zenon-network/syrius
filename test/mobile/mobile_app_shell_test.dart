@@ -81,7 +81,8 @@ class _MockCancelPlasmaBloc
     extends MockBloc<CancelPlasmaEvent, CancelPlasmaState>
     implements CancelPlasmaBloc {}
 
-class _MockAutoReceiveTxWorker extends Mock implements AutoReceiveTxWorker {}
+class _MockAutoReceiveTxWorker extends MockCubit<AutoReceiveTxState>
+    implements AutoReceiveTxWorker {}
 
 class _InMemoryNotificationsRepo implements NotificationsRepository {
   final List<StoredWalletNotification> stored = <StoredWalletNotification>[];
@@ -1873,6 +1874,9 @@ void main() {
           ..store[kAutoReceiveKey] = false;
         final _MockAutoReceiveTxWorker worker = _MockAutoReceiveTxWorker();
         final List<Hash> receivedHashes = <Hash>[];
+        when(() => worker.running).thenReturn(false);
+        when(() => worker.state).thenReturn(const AutoReceiveTxState());
+        whenListen(worker, const Stream<AutoReceiveTxState>.empty());
         when(() => worker.autoReceiveTransactionHash(any())).thenAnswer((
           Invocation inv,
         ) async {
