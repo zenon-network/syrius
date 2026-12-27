@@ -1769,8 +1769,30 @@ class _MobilePendingCard extends StatefulWidget {
   State<_MobilePendingCard> createState() => _MobilePendingCardState();
 }
 
+/// Revision notifier bumped whenever mobile UI toggles [kAutoReceiveKey], so
+/// retained tabs (`MobileWalletTab` and `MobileSettingsTab`) stay synchronized.
+final ValueNotifier<int> mobileAutoReceivePrefRevision = ValueNotifier<int>(0);
+
 class _MobilePendingCardState extends State<_MobilePendingCard> {
   final Set<String> _receivingHashes = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    mobileAutoReceivePrefRevision.addListener(_onAutoReceivePrefChanged);
+  }
+
+  @override
+  void dispose() {
+    mobileAutoReceivePrefRevision.removeListener(_onAutoReceivePrefChanged);
+    super.dispose();
+  }
+
+  void _onAutoReceivePrefChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   bool _readAutoReceivePref() {
     try {
@@ -1802,6 +1824,7 @@ class _MobilePendingCardState extends State<_MobilePendingCard> {
   Future<void> _toggleAutoReceive(bool enabled) async {
     try {
       await sharedPrefsService?.put(kAutoReceiveKey, enabled);
+      mobileAutoReceivePrefRevision.value++;
       if (sl.isRegistered<AutoReceiveTxWorker>()) {
         if (enabled) {
           unawaited(

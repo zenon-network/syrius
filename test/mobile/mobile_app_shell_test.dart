@@ -2043,5 +2043,112 @@ void main() {
         expect(receivedHashes, <Hash>[pendingHash, pendingHash]);
       },
     );
+
+    testWidgets(
+      'retained Settings and Wallet tabs stay synchronized when toggling '
+      'auto-receive from either tab',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        await fakePrefs.put(kAutoReceiveKey, true);
+        sharedPrefsService = fakePrefs;
+
+        final _MockPendingTransactionsBloc mockPending =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => mockPending.state).thenReturn(emptyPending);
+        whenListen(
+          mockPending,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        await tester.pumpWidget(
+          wrapWithShellProviders(
+            MobileAppShell(
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+              onLockPressed: () {},
+              onRefreshRequested: () async {},
+              onChangeAutoLockTime: () async {},
+              mobilePrivacyScreenService: MobilePrivacyScreenService(
+                capabilities: const RuntimePlatformCapabilities.ios(),
+                applyNativeFlag: ({required bool enabled}) async {},
+              ),
+            ),
+            pending: mockPending,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open Settings first so IndexedStack mounts and retains it.
+        await tester.tap(find.byKey(const Key('mobile_nav_settings')));
+        await tester.pumpAndSettle();
+
+        final Finder settingsSwitch = find.byKey(
+          const Key('mobile_settings_auto_receive_switch'),
+        );
+        await tester.scrollUntilVisible(
+          settingsSwitch,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byType(MobileSettingsTab),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.ensureVisible(settingsSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(settingsSwitch).value, isTrue);
+
+        // 2. Return to Wallet and disable auto-receive via the pending card.
+        await tester.tap(find.byKey(const Key('mobile_nav_wallet')));
+        await tester.pumpAndSettle();
+
+        final Finder walletToggle = find.byKey(
+          const Key('mobile_pending_auto_receive_toggle'),
+        );
+        await tester.scrollUntilVisible(
+          walletToggle,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byType(MobileWalletTab),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.ensureVisible(walletToggle);
+        await tester.pumpAndSettle();
+        await tester.tap(walletToggle);
+        await tester.pumpAndSettle();
+        expect(fakePrefs.get(kAutoReceiveKey), isFalse);
+
+        // 3. Reopen retained Settings and verify the switch reflects disabled.
+        await tester.tap(find.byKey(const Key('mobile_nav_settings')));
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(settingsSwitch).value, isFalse);
+
+        // 4. Re-enable in Settings and verify Wallet's pending toggle updates.
+        await tester.tap(settingsSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(settingsSwitch).value, isTrue);
+        expect(fakePrefs.get(kAutoReceiveKey), isTrue);
+
+        await tester.tap(find.byKey(const Key('mobile_nav_wallet')));
+        await tester.pumpAndSettle();
+        expect(find.text('Auto-receive on'), findsOneWidget);
+      },
+    );
   });
 }

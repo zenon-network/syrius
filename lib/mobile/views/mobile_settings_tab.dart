@@ -46,6 +46,7 @@ class MobileSettingsTab extends StatefulWidget {
     this.onSwitchWalletRequested,
     this.onAddWalletPressed,
     this.listWalletFiles,
+    this.isActive = true,
     super.key,
   });
 
@@ -103,6 +104,9 @@ class MobileSettingsTab extends StatefulWidget {
   /// Optional wallet discovery override for widget testing.
   final Future<List<WalletFileEntry>> Function()? listWalletFiles;
 
+  /// Whether Settings is currently the visible tab inside a retained shell.
+  final bool isActive;
+
   @override
   State<MobileSettingsTab> createState() => _MobileSettingsTabState();
 }
@@ -144,16 +148,40 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     super.initState();
     _privacyEnabled = _privacyService.isEnabled;
     _autoLockMinutes = effectiveMobileAutoLockMinutes(kAutoLockWalletMinutes);
-    _autoReceiveEnabled =
-        sharedPrefsService?.get(
-              kAutoReceiveKey,
-              defaultValue: kAutoReceiveDefaultValue,
-            )
-            as bool? ??
-        kAutoReceiveDefaultValue;
+    _autoReceiveEnabled = _readAutoReceivePref();
+    mobileAutoReceivePrefRevision.addListener(_syncAutoReceivePref);
     _loadAutoEraseState();
     unawaited(_loadBiometricState());
     unawaited(_loadWallets());
+  }
+
+  @override
+  void dispose() {
+    mobileAutoReceivePrefRevision.removeListener(_syncAutoReceivePref);
+    super.dispose();
+  }
+
+  bool _readAutoReceivePref() {
+    try {
+      return sharedPrefsService?.get(
+                kAutoReceiveKey,
+                defaultValue: kAutoReceiveDefaultValue,
+              )
+              as bool? ??
+          kAutoReceiveDefaultValue;
+    } on Object {
+      return kAutoReceiveDefaultValue;
+    }
+  }
+
+  void _syncAutoReceivePref() {
+    if (!mounted || _autoReceiveBusy) {
+      return;
+    }
+    final bool stored = _readAutoReceivePref();
+    if (stored != _autoReceiveEnabled) {
+      setState(() => _autoReceiveEnabled = stored);
+    }
   }
 
   Future<void> _loadWallets() async {
@@ -213,6 +241,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.network != widget.network) {
       _activeNetwork = widget.network;
+    }
+    if (!oldWidget.isActive && widget.isActive) {
+      _syncAutoReceivePref();
     }
   }
 
@@ -609,6 +640,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     });
     try {
       await sharedPrefsService?.put(kAutoReceiveKey, enabled);
+      mobileAutoReceivePrefRevision.value++;
       if (sl.isRegistered<AutoReceiveTxWorker>()) {
         if (enabled) {
           unawaited(sl<AutoReceiveTxWorker>().autoReceive());
@@ -2129,13 +2161,13 @@ class _MobileManageWalletsSheetState extends State<_MobileManageWalletsSheet> {
       if (file.existsSync()) {
         await file.delete();
       }
+      Object? biometricError;
       final MobileAuthService authService =
           widget.mobileAuthService ?? resolveMobileAuthService();
       try {
         await authService.clearStoredCredential(walletPath: entry.path);
-      } on Object {
-        // Best-effort biometric cleanup so remaining local wallet teardown
-        // still completes after removing the keystore file.
+      } on Object catch (error) {
+        biometricError = error;
       }
       await WalletUtils.cleanupRemovedWalletData(
         entry.path,
@@ -2143,6 +2175,12 @@ class _MobileManageWalletsSheetState extends State<_MobileManageWalletsSheet> {
       );
       if (mounted) {
         await _refresh();
+      }
+      if (biometricError != null) {
+        await NotificationUtils.sendNotificationError(
+          biometricError,
+          errorTitle,
+        );
       }
     } on Object catch (error) {
       await NotificationUtils.sendNotificationError(error, errorTitle);
@@ -3067,6 +3105,10 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
       }
       final MobileAuthService authService =
           widget._mobileAuthService ?? resolveMobileAuthService();
+      final String? biometricErrorTitle = mounted
+          ? context.l10n.biometricAuthenticationFailed
+          : null;
+      Object? biometricError;
       _pendingIntermediateCleanupPaths.removeWhere(
         (String candidate) => p.normalize(candidate) == normalizedTarget,
       );
@@ -3077,22 +3119,29 @@ class _MobileRenameWalletDialogState extends State<_MobileRenameWalletDialog> {
         await WalletUtils.clearBackupStatusForWallet(stalePath);
         try {
           await authService.clearStoredCredential(walletPath: stalePath);
-        } on Object {
-          // Best-effort biometric cleanup for abandoned intermediate path.
+        } on Object catch (error) {
+          biometricError ??= error;
         }
         _pendingIntermediateCleanupPaths.remove(stalePath);
       }
       if (normalizedOld != normalizedTarget) {
         try {
           await authService.clearStoredCredential(walletPath: oldPath);
-        } on Object {
-          // Best-effort cleanup: the wallet has already moved and migrated
-          // metadata; user can re-enable biometrics under the new name.
+        } on Object catch (error) {
+          biometricError ??= error;
         }
       }
       _movedFilePath = null;
       _pendingMetadataSnapshot = null;
       _migrationCompletedForCurrentPath = false;
+      if (biometricError != null) {
+        unawaited(
+          NotificationUtils.sendNotificationError(
+            biometricError,
+            biometricErrorTitle ?? 'Biometric credential cleanup failed',
+          ),
+        );
+      }
       if (mounted) {
         Navigator.of(context).pop(true);
       }

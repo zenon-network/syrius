@@ -633,6 +633,7 @@ class _MobileAppShellState extends State<MobileAppShell>
                           onSwitchWalletRequested: _handleSwitchWallet,
                           onAddWalletPressed: _handleAddWallet,
                           listWalletFiles: widget.listWalletFiles,
+                          isActive: _currentIndex == 3,
                         )
                       else
                         const SizedBox.shrink(),

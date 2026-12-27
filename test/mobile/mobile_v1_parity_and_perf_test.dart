@@ -142,11 +142,15 @@ class _MockResetWalletCubit extends MockCubit<ResetWalletState>
     implements ResetWalletCubit {}
 
 class _InMemoryNotificationsRepo implements NotificationsRepository {
+  final List<WalletNotification> added = <WalletNotification>[];
+
   @override
   Future<void> addNotification(
     WalletNotification notification, {
     int maxEntries = kNotificationsEntriesLimit,
-  }) async {}
+  }) async {
+    added.add(notification);
+  }
 
   @override
   Future<void> clearAllNotifications() async {}
@@ -195,6 +199,7 @@ class _SelectiveFailSharedPrefsService extends _FakeSharedPrefsService {
 
 class _FakeMobileAuthService implements MobileAuthService {
   final List<String?> clearedWalletPaths = <String?>[];
+  Error? clearStoredCredentialError;
 
   @override
   Future<BiometricAuthResult> authenticateAndRetrievePassword({
@@ -204,6 +209,9 @@ class _FakeMobileAuthService implements MobileAuthService {
   @override
   Future<void> clearStoredCredential({String? walletPath}) async {
     clearedWalletPaths.add(walletPath);
+    if (clearStoredCredentialError != null) {
+      throw clearStoredCredentialError!;
+    }
   }
 
   @override
@@ -4370,6 +4378,170 @@ void main() {
 
         expect(File(removePath).existsSync(), isFalse);
         expect(authService.clearedWalletPaths, contains(removePath));
+      },
+    );
+
+    testWidgets(
+      'MobileSettingsTab reports biometric cleanup errors when removing an '
+      'inactive wallet while still finishing local wallet cleanup',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'syrius_remove_wallet_bio_err_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final String activePath = p.join(tempDir.path, 'Active');
+        File(activePath).writeAsStringSync('{}');
+        late final String removePath;
+        await tester.runAsync(() async {
+          final KeyStoreWalletFile created = await KeyStoreWalletFile.create(
+            'abstract affair idle position alien fluid board ordinary exist '
+            'afraid chapter wood wood guide sun walnut crew perfect place '
+            'firm poverty model side million',
+            'RemovePass1!',
+            name: 'BioErrorWallet',
+            walletDirectory: tempDir,
+          );
+          removePath = created.walletPath;
+          await created.close();
+        });
+
+        final String? prevWalletPath = kWalletPath;
+        kWalletPath = activePath;
+        addTearDown(() => kWalletPath = prevWalletPath);
+
+        final _SelectiveFailSharedPrefsService prefs =
+            _SelectiveFailSharedPrefsService();
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        sharedPrefsService = prefs;
+        addTearDown(() => sharedPrefsService = previousPrefs);
+
+        final String? failedKey = unlockFailedAttemptsStorageKey(removePath);
+        await prefs.put(failedKey!, 2);
+
+        final bool hadNotif = sl.isRegistered<NotificationsBloc>();
+        final NotificationsBloc? prevNotif = hadNotif
+            ? sl<NotificationsBloc>()
+            : null;
+        final _InMemoryNotificationsRepo notifRepo =
+            _InMemoryNotificationsRepo();
+        final NotificationsBloc tempNotif = NotificationsBloc(
+          repository: notifRepo,
+        );
+        if (hadNotif) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(tempNotif);
+        addTearDown(() async {
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+          await tempNotif.close();
+          if (prevNotif != null) {
+            sl.registerSingleton<NotificationsBloc>(prevNotif);
+          }
+        });
+
+        final AppUiPreferencesNotifier uiPrefs = AppUiPreferencesNotifier();
+        addTearDown(uiPrefs.dispose);
+        final TextScalingNotifier scaleNotifier = TextScalingNotifier();
+        addTearDown(scaleNotifier.dispose);
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        addTearDown(themeNotifier.dispose);
+        final _FakeMobileAuthService authService = _FakeMobileAuthService()
+          ..clearStoredCredentialError = StateError('os keystore delete error');
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileSettingsTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onChangeAutoLockTime: () async {},
+                mobileAuthService: authService,
+                listWalletFiles: () async => <WalletFileEntry>[
+                  WalletFileEntry(
+                    path: activePath,
+                    fileName: 'Active',
+                    displayName: 'Active',
+                    baseAddress: addr1,
+                    isHardwareWallet: false,
+                  ),
+                  WalletFileEntry(
+                    path: removePath,
+                    fileName: 'BioErrorWallet',
+                    displayName: 'BioErrorWallet',
+                    baseAddress: addr2,
+                    isHardwareWallet: false,
+                  ),
+                ],
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: uiPrefs,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: scaleNotifier,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder manageWallets = find.byKey(
+          const Key('mobile_settings_manage_wallets_tile'),
+        );
+        await tester.scrollUntilVisible(
+          manageWallets,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(manageWallets);
+        await tester.pumpAndSettle();
+        await tester.tap(manageWallets);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('mobile_wallet_remove_BioErrorWallet')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField).last, 'RemovePass1!');
+        await tester.pump();
+        await tester.tap(find.text('Remove wallet'));
+        for (int i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+          if (tempNotif.state.revision > 0 && prefs.get(failedKey) == null) {
+            break;
+          }
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(File(removePath).existsSync(), isFalse);
+        expect(authService.clearedWalletPaths, contains(removePath));
+        expect(prefs.get(failedKey), isNull);
+        expect(tempNotif.state.revision, greaterThan(0));
+        expect(notifRepo.added, isNotEmpty);
+        expect(
+          notifRepo.added.last.details ?? '',
+          contains('os keystore delete error'),
+        );
       },
     );
   });
