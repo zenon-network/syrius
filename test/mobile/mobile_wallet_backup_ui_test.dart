@@ -808,6 +808,8 @@ void main() {
           200,
           scrollable: listScrollable,
         );
+        await tester.ensureVisible(autoReceiveFinder);
+        await tester.pumpAndSettle();
         expect(tester.widget<SwitchListTile>(autoReceiveFinder).value, isTrue);
         await tester.tap(autoReceiveFinder);
         await tester.pumpAndSettle();
@@ -821,6 +823,8 @@ void main() {
           -200,
           scrollable: listScrollable,
         );
+        await tester.ensureVisible(find.text('Addresses'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Addresses'));
         await tester.pumpAndSettle();
 

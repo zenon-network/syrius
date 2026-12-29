@@ -343,12 +343,7 @@ class _ViewState extends State<_View> {
               child: SafeArea(
                 child: Center(
                   child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      44,
-                      16,
-                      24 + MediaQuery.viewInsetsOf(context).bottom,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(16, 44, 16, 24),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 480),
                       child: SyriusCard(

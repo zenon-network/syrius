@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -182,7 +183,9 @@ class _ViewState extends State<_View> {
                       const SizedBox(height: 18),
                       SelectFileWidget(
                         key: _selectFileKey,
-                        title: context.l10n.typeSeedOrDropWalletFile,
+                        title: platformCapabilities.isMobile
+                            ? context.l10n.typeSeedOrSelectWalletFile
+                            : context.l10n.typeSeedOrDropWalletFile,
                         subtitle:
                             context.l10n.anyFileNameAcceptedAsSyriusKeyfile,
                         onPathFoundCallback: (String path) {
@@ -349,7 +352,9 @@ class _ViewState extends State<_View> {
         final String existingName = existing.displayName;
         setState(() {
           _isCheckingDuplicate = false;
-          _inlineError = context.l10n.walletAlreadyOnThisComputer(existingName);
+          _inlineError = platformCapabilities.isMobile
+              ? context.l10n.walletAlreadyOnThisDevice(existingName)
+              : context.l10n.walletAlreadyOnThisComputer(existingName);
         });
         return;
       }

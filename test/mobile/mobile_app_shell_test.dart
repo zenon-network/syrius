@@ -38,6 +38,8 @@ class _MockStakeApi extends Mock implements StakeApi {}
 
 class _MockPillarApi extends Mock implements PillarApi {}
 
+class _MockSentinelApi extends Mock implements SentinelApi {}
+
 class _MockPlasmaApi extends Mock implements PlasmaApi {}
 
 class _MockWeb3WalletService extends Mock implements IWeb3WalletService {}
@@ -197,6 +199,7 @@ void main() {
   late _MockEmbeddedApi mockEmbeddedApi;
   late _MockStakeApi mockStakeApi;
   late _MockPillarApi mockPillarApi;
+  late _MockSentinelApi mockSentinelApi;
   late _MockPlasmaApi mockPlasmaApi;
   late _MockWeb3WalletService mockWeb3WalletService;
   late StreamController<bool> wsRestartController;
@@ -251,6 +254,7 @@ void main() {
     mockEmbeddedApi = _MockEmbeddedApi();
     mockStakeApi = _MockStakeApi();
     mockPillarApi = _MockPillarApi();
+    mockSentinelApi = _MockSentinelApi();
     mockPlasmaApi = _MockPlasmaApi();
     mockWeb3WalletService = _MockWeb3WalletService();
 
@@ -263,7 +267,15 @@ void main() {
     when(() => mockZenon.embedded).thenReturn(mockEmbeddedApi);
     when(() => mockEmbeddedApi.stake).thenReturn(mockStakeApi);
     when(() => mockEmbeddedApi.pillar).thenReturn(mockPillarApi);
+    when(() => mockEmbeddedApi.sentinel).thenReturn(mockSentinelApi);
     when(() => mockEmbeddedApi.plasma).thenReturn(mockPlasmaApi);
+    when(() => mockSentinelApi.getUncollectedReward(any())).thenAnswer(
+      (_) async => UncollectedReward.fromJson(const <String, dynamic>{
+        'address': primaryAddress,
+        'znnAmount': '0',
+        'qsrAmount': '0',
+      }),
+    );
 
     when(() => mockLedgerApi.getAccountInfoByAddress(any())).thenAnswer((
       Invocation inv,
@@ -1005,32 +1017,41 @@ void main() {
           // Activity tab + Transaction details sheet.
           await tester.tap(find.byKey(const Key('mobile_nav_activity')));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Sent').last);
+          expect(tester.takeException(), isNull, reason: 'Activity tab');
+          await tester.tap(find.text('Staked').last);
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Activity details');
           Navigator.of(tester.element(find.text('Transaction details'))).pop();
           await tester.pumpAndSettle();
 
           // Earn tab: Staking + create stake drawer, Pillars, Plasma + fuse.
           await tester.tap(find.byKey(const Key('mobile_nav_earn')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Earn Staking');
           await tester.tap(find.byKey(const Key('mobile_open_stake_button')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Create Stake form');
 
           await tester.tap(find.text('Pillars'));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Earn Pillars');
 
           await tester.tap(find.text('Plasma'));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Earn Plasma');
           await tester.tap(find.byKey(const Key('mobile_open_fuse_button')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Fuse Plasma form');
 
           // Settings tab + WalletConnect screen.
           await tester.tap(find.byKey(const Key('mobile_nav_settings')));
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'Settings tab');
           await tester.tap(
             find.byKey(const Key('mobile_settings_wallet_connect_tile')),
           );
           await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'WalletConnect');
           Navigator.of(
             tester.element(find.byType(MobileWalletConnectScreen)),
           ).pop();
@@ -1828,6 +1849,13 @@ void main() {
           findsOneWidget,
         );
         expect(
+          find.descendant(
+            of: find.byKey(const Key('mobile_notifications_sheet')),
+            matching: find.text('Send transaction'),
+          ),
+          findsOneWidget,
+        );
+        expect(
           find.byKey(const Key('mobile_shell_notifications_unread_dot')),
           findsNothing,
         );
@@ -1995,6 +2023,10 @@ void main() {
         await tester.tap(
           find.byKey(const Key('mobile_activity_address_scope_button')),
         );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_scope_all_option')),
+        );
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
         expect(shellNav.dashboardAllAddressesFilter.value, isTrue);
@@ -2009,6 +2041,113 @@ void main() {
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
         expect(receivedHashes, <Hash>[pendingHash, pendingHash]);
+      },
+    );
+
+    testWidgets(
+      'retained Settings and Wallet tabs stay synchronized when toggling '
+      'auto-receive from either tab',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _FakeSharedPrefsService fakePrefs = _FakeSharedPrefsService();
+        await fakePrefs.put(kAutoReceiveKey, true);
+        sharedPrefsService = fakePrefs;
+
+        final _MockPendingTransactionsBloc mockPending =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => mockPending.state).thenReturn(emptyPending);
+        whenListen(
+          mockPending,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyPending,
+        );
+
+        await tester.pumpWidget(
+          wrapWithShellProviders(
+            MobileAppShell(
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+              onLockPressed: () {},
+              onRefreshRequested: () async {},
+              onChangeAutoLockTime: () async {},
+              mobilePrivacyScreenService: MobilePrivacyScreenService(
+                capabilities: const RuntimePlatformCapabilities.ios(),
+                applyNativeFlag: ({required bool enabled}) async {},
+              ),
+            ),
+            pending: mockPending,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open Settings first so IndexedStack mounts and retains it.
+        await tester.tap(find.byKey(const Key('mobile_nav_settings')));
+        await tester.pumpAndSettle();
+
+        final Finder settingsSwitch = find.byKey(
+          const Key('mobile_settings_auto_receive_switch'),
+        );
+        await tester.scrollUntilVisible(
+          settingsSwitch,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byType(MobileSettingsTab),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.ensureVisible(settingsSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(settingsSwitch).value, isTrue);
+
+        // 2. Return to Wallet and disable auto-receive via the pending card.
+        await tester.tap(find.byKey(const Key('mobile_nav_wallet')));
+        await tester.pumpAndSettle();
+
+        final Finder walletToggle = find.byKey(
+          const Key('mobile_pending_auto_receive_toggle'),
+        );
+        await tester.scrollUntilVisible(
+          walletToggle,
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byType(MobileWalletTab),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.ensureVisible(walletToggle);
+        await tester.pumpAndSettle();
+        await tester.tap(walletToggle);
+        await tester.pumpAndSettle();
+        expect(fakePrefs.get(kAutoReceiveKey), isFalse);
+
+        // 3. Reopen retained Settings and verify the switch reflects disabled.
+        await tester.tap(find.byKey(const Key('mobile_nav_settings')));
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(settingsSwitch).value, isFalse);
+
+        // 4. Re-enable in Settings and verify Wallet's pending toggle updates.
+        await tester.tap(settingsSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(settingsSwitch).value, isTrue);
+        expect(fakePrefs.get(kAutoReceiveKey), isTrue);
+
+        await tester.tap(find.byKey(const Key('mobile_nav_wallet')));
+        await tester.pumpAndSettle();
+        expect(find.text('Auto-receive on'), findsOneWidget);
       },
     );
   });

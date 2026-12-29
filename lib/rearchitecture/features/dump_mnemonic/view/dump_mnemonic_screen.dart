@@ -276,6 +276,10 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     if (!mounted ||
         generation != _revealGeneration ||
         !identical(_activeSecureCaptureOwner, captureOwner)) {
+      if (identical(_activeSecureCaptureOwner, captureOwner)) {
+        _activeSecureCaptureOwner = null;
+        _secureCaptureActive = false;
+      }
       if (protected) {
         unawaited(
           _privacyScreenService.releaseSecureCaptureProtection(captureOwner),

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_contacts_sheet.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_notification_overlay.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_qr_scanner_screen.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
@@ -14,7 +15,6 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
-import 'package:zenon_syrius_wallet_flutter/widgets/widgets.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 /// Touch-first mobile Send screen adapting the Syrius redesign Transfer card
@@ -51,8 +51,26 @@ class MobileSendScreen extends StatefulWidget {
 }
 
 class _MobileSendScreenState extends State<MobileSendScreen> {
+  static const int _kLookalikeCacheMaxEntries = 64;
+
   final TextEditingController _recipientController = TextEditingController();
   final TextEditingController _amountController = TextEditingController();
+  final ValueNotifier<String> _recipientTrimmedNotifier = ValueNotifier<String>(
+    '',
+  );
+  final ValueNotifier<String> _amountTextNotifier = ValueNotifier<String>('');
+
+  final Map<String, LookalikeAddressMatch?> _lookalikeCache =
+      <String, LookalikeAddressMatch?>{};
+  Map<String, String>? _lookalikeCacheContacts;
+  Map<String, int>? _lookalikeCacheRecents;
+  List<AccountBlock>? _lookalikeCacheHistory;
+  int _lookalikeCacheLabelsLength = -1;
+
+  AppUiPreferencesNotifier? _uiPrefsNotifier;
+  FiatPriceService? _fiatPriceService;
+  bool _fiatPollingAcquired = false;
+
   late String _selectedSender;
   Token _selectedToken = kZnnCoin;
   String? _pendingQrTokenStandard;
@@ -60,6 +78,8 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   String? _qrTokenError;
   String? _dismissedLookalikeAddress;
   String? _lastSubmittedRecipient;
+  String? _activeTrackerId;
+  bool _sendDialogOpen = false;
   bool _hasPoppedOnSuccess = false;
   bool _hasResolvedInitialQr = false;
   bool _hasShownInitialQrSnackBar = false;
@@ -74,6 +94,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     if (widget.initialRecipient != null) {
       _recipientController.text = widget.initialRecipient!;
     }
+    _recipientTrimmedNotifier.value = _recipientController.text.trim();
     final String? initialZts = widget.initialTokenStandard?.trim();
     if (initialZts != null && initialZts.isNotEmpty) {
       _pendingQrTokenStandard = initialZts;
@@ -84,11 +105,52 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         _selectedToken.decimals,
       );
     }
+    _amountTextNotifier.value = _amountController.text.trim();
+    _recipientController.addListener(_onRecipientControllerChanged);
+    _amountController.addListener(_onAmountControllerChanged);
+  }
+
+  void _onRecipientControllerChanged() {
+    final String trimmed = _recipientController.text.trim();
+    if (trimmed != _recipientTrimmedNotifier.value) {
+      if (_dismissedLookalikeAddress != null &&
+          _dismissedLookalikeAddress != trimmed) {
+        _dismissedLookalikeAddress = null;
+      }
+      _recipientTrimmedNotifier.value = trimmed;
+    }
+  }
+
+  void _onAmountControllerChanged() {
+    final String trimmed = _amountController.text.trim();
+    if (trimmed != _amountTextNotifier.value) {
+      _amountTextNotifier.value = trimmed;
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final AppUiPreferencesNotifier? nextPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    if (!identical(nextPrefs, _uiPrefsNotifier)) {
+      _uiPrefsNotifier?.removeListener(_onUiPrefsChanged);
+      _uiPrefsNotifier = nextPrefs;
+      _uiPrefsNotifier?.addListener(_onUiPrefsChanged);
+      _lookalikeCache.clear();
+    }
+    final FiatPriceService? nextFiat =
+        _tryReadProvider<FiatPriceService>(context) ??
+        (sl.isRegistered<FiatPriceService>() ? sl<FiatPriceService>() : null);
+    if (!identical(nextFiat, _fiatPriceService)) {
+      if (_fiatPollingAcquired) {
+        _fiatPriceService?.releasePolling();
+        _fiatPollingAcquired = false;
+      }
+      _fiatPriceService = nextFiat;
+    }
+    _syncFiatPolling();
+
     if (!_hasResolvedInitialQr && _pendingQrTokenStandard != null) {
       _hasResolvedInitialQr = true;
       final MultipleBalanceState balanceState = context
@@ -98,10 +160,42 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     }
   }
 
+  void _onUiPrefsChanged() {
+    _lookalikeCache.clear();
+    _syncFiatPolling();
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _syncFiatPolling() {
+    final bool shouldPoll =
+        (_uiPrefsNotifier?.showFiatValues ?? false) &&
+        _fiatPriceService != null;
+    if (shouldPoll && !_fiatPollingAcquired) {
+      _fiatPriceService!.acquirePolling();
+      _fiatPollingAcquired = true;
+    } else if (!shouldPoll && _fiatPollingAcquired) {
+      _fiatPriceService?.releasePolling();
+      _fiatPollingAcquired = false;
+    }
+  }
+
   @override
   void dispose() {
-    _recipientController.dispose();
-    _amountController.dispose();
+    _uiPrefsNotifier?.removeListener(_onUiPrefsChanged);
+    if (_fiatPollingAcquired) {
+      _fiatPriceService?.releasePolling();
+      _fiatPollingAcquired = false;
+    }
+    _recipientController
+      ..removeListener(_onRecipientControllerChanged)
+      ..dispose();
+    _amountController
+      ..removeListener(_onAmountControllerChanged)
+      ..dispose();
+    _recipientTrimmedNotifier.dispose();
+    _amountTextNotifier.dispose();
     super.dispose();
   }
 
@@ -192,10 +286,86 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     }
   }
 
+  NodeSyncStatusCubit? _tryReadSyncCubit(BuildContext context) {
+    final NodeSyncStatusCubit? provided = _tryReadProvider<NodeSyncStatusCubit>(
+      context,
+    );
+    if (provided != null) {
+      return provided;
+    }
+    return sl.isRegistered<NodeSyncStatusCubit>()
+        ? sl<NodeSyncStatusCubit>()
+        : null;
+  }
+
+  static int _blocksBehindFromState(NodeSyncStatusState state) {
+    final SyncInfo? syncInfo = state.data?.second;
+    if (syncInfo == null) {
+      return 0;
+    }
+    if (syncInfo.state != SyncState.syncing &&
+        syncInfo.state != SyncState.unknown) {
+      return 0;
+    }
+    return syncInfo.targetHeight > syncInfo.currentHeight
+        ? syncInfo.targetHeight - syncInfo.currentHeight
+        : 0;
+  }
+
+  bool _isNodeBehind(BuildContext context) {
+    final NodeSyncStatusCubit? syncCubit = _tryReadSyncCubit(context);
+    if (syncCubit == null) {
+      return false;
+    }
+    return _blocksBehindFromState(syncCubit.state) > 0;
+  }
+
+  bool _hasFusedPlasmaForSend(BuildContext context, String fromAddress) {
+    final PlasmaStatsBloc? plasmaBloc =
+        _tryReadProvider<PlasmaStatsBloc>(context) ??
+        (sl.isRegistered<PlasmaStatsBloc>() ? sl<PlasmaStatsBloc>() : null);
+    final List<PlasmaInfoWrapper> entries =
+        plasmaBloc?.state.data ?? const <PlasmaInfoWrapper>[];
+    for (final PlasmaInfoWrapper entry in entries) {
+      if (entry.address == fromAddress) {
+        return entry.plasmaInfo.currentPlasma >= minPlasmaAmount.toInt();
+      }
+    }
+    return false;
+  }
+
+  AccountBlock? _findRecentDustFrom(BuildContext context, String sender) {
+    final LatestTransactionsBloc? txBloc =
+        _tryReadProvider<LatestTransactionsBloc>(context) ??
+        (sl.isRegistered<LatestTransactionsBloc>()
+            ? sl<LatestTransactionsBloc>()
+            : null);
+    final List<AccountBlock> history =
+        txBloc?.state.data ?? const <AccountBlock>[];
+    for (final AccountBlock block in history) {
+      final bool isReceive = BlockUtils.isReceiveBlock(block.blockType);
+      if (!isReceive) {
+        continue;
+      }
+      final AccountBlock info = block.pairedAccountBlock ?? block;
+      if (info.address.toString() != sender) {
+        continue;
+      }
+      final int decimals = info.token?.decimals ?? kZnnCoin.decimals;
+      final BigInt dustCeiling = decimals >= 2
+          ? BigInt.from(10).pow(decimals - 2)
+          : BigInt.one;
+      if (info.amount > BigInt.zero && info.amount <= dustCeiling) {
+        return info.confirmationTimestampMs > 0 ? info : block;
+      }
+    }
+    return null;
+  }
+
   LookalikeAddressMatch? _resolveActiveLookalike(
     BuildContext context,
     String recipient, {
-    bool listen = true,
+    bool listen = false,
   }) {
     final String trimmed = recipient.trim();
     if (trimmed.isEmpty || _dismissedLookalikeAddress == trimmed) {
@@ -208,15 +378,52 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         (sl.isRegistered<LatestTransactionsBloc>()
             ? sl<LatestTransactionsBloc>()
             : null);
-    return detectLookalikeAddress(
+    final Map<String, String> contacts =
+        uiPrefs?.contacts ?? const <String, String>{};
+    final Map<String, int> recents =
+        uiPrefs?.recipientLastUsedMs ?? const <String, int>{};
+    final List<AccountBlock> history =
+        txBloc?.state.data ?? const <AccountBlock>[];
+    if (!identical(_lookalikeCacheContacts, contacts) ||
+        !identical(_lookalikeCacheRecents, recents) ||
+        !identical(_lookalikeCacheHistory, history) ||
+        _lookalikeCacheLabelsLength != kAddressLabelMap.length) {
+      _lookalikeCache.clear();
+      _lookalikeCacheContacts = contacts;
+      _lookalikeCacheRecents = recents;
+      _lookalikeCacheHistory = history;
+      _lookalikeCacheLabelsLength = kAddressLabelMap.length;
+    } else if (_lookalikeCache.containsKey(trimmed)) {
+      return _lookalikeCache[trimmed];
+    }
+
+    final LookalikeAddressMatch? match = detectLookalikeAddress(
       candidate: trimmed,
       ownAddresses: kDefaultAddressList,
-      contacts: uiPrefs?.contacts ?? const <String, String>{},
+      contacts: contacts,
       recentRecipients:
           uiPrefs?.recentRecipientAddresses(limit: 50) ?? const <String>[],
-      transactionHistory: txBloc?.state.data ?? const <AccountBlock>[],
+      transactionHistory: history,
       addressLabels: kAddressLabelMap,
     );
+    if (_lookalikeCache.length >= _kLookalikeCacheMaxEntries &&
+        _lookalikeCache.isNotEmpty) {
+      _lookalikeCache.remove(_lookalikeCache.keys.first);
+    }
+    _lookalikeCache[trimmed] = match;
+    return match;
+  }
+
+  String? _knownLabelFor(AppUiPreferencesNotifier? uiPrefs, String address) {
+    final String? contact = uiPrefs?.contactLabelFor(address);
+    if (contact != null && contact.isNotEmpty) {
+      return contact;
+    }
+    final String? ownLabel = kAddressLabelMap[address];
+    if (ownLabel != null && ownLabel.isNotEmpty) {
+      return ownLabel;
+    }
+    return null;
   }
 
   Future<void> _pasteRecipient() async {
@@ -228,6 +435,20 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     setState(() {
       _dismissedLookalikeAddress = null;
       _recipientController.text = text;
+    });
+  }
+
+  Future<void> _pickContact(BuildContext context) async {
+    final String? picked = await showMobileContactsSheet(
+      context: context,
+      pickerMode: true,
+    );
+    if (!mounted || picked == null || picked.isEmpty) {
+      return;
+    }
+    setState(() {
+      _dismissedLookalikeAddress = null;
+      _recipientController.text = picked;
     });
   }
 
@@ -301,6 +522,9 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     required bool selectedTokenAvailable,
     required String? effectiveTokenError,
   }) async {
+    if (_sendDialogOpen) {
+      return;
+    }
     final String recipient = _recipientController.text.trim();
     final String amountText = _amountController.text.trim();
     final String? recipientError = InputValidators.checkAddress(
@@ -317,7 +541,6 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     final LookalikeAddressMatch? lookalike = _resolveActiveLookalike(
       context,
       recipient,
-      listen: false,
     );
     if (!selectedTokenAvailable ||
         recipientError != null ||
@@ -326,21 +549,178 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         lookalike != null) {
       return;
     }
-
-    final bool? confirmed = await showDialogWithNoAndYesOptions(
-      context: context,
-      isBarrierDismissible: false,
-      title: context.l10n.send,
-      description: context.l10n.areYouSureTranfer(
-        amountText,
-        ZenonAddressUtils.getLabel(recipient),
-        token.symbol,
-      ),
-    );
-    if (!context.mounted || !(confirmed ?? false)) {
+    if (_isNodeBehind(context)) {
+      unawaited(
+        NotificationUtils.sendNotificationError(
+          SyriusException(context.l10n.waitingForNode),
+          context.l10n.send,
+        ),
+      );
       return;
     }
 
+    final AppUiPreferencesNotifier? uiPrefs =
+        _tryReadProvider<AppUiPreferencesNotifier>(context);
+    final String? knownLabel = _knownLabelFor(uiPrefs, recipient);
+    final bool hasFusedPlasma = _hasFusedPlasmaForSend(
+      context,
+      _selectedSender,
+    );
+    final bool isFirstTimeRecipient =
+        knownLabel == null && uiPrefs?.lastUsedTimestampFor(recipient) == null;
+    final SyriusThemeTokens tokens = context.syriusTheme;
+
+    setState(() => _sendDialogOpen = true);
+    bool? confirmed;
+    try {
+      confirmed = await showSyriusBlurredDialog<bool>(
+        context: context,
+        maxWidth: 440,
+        barrierDismissible: false,
+        builder: (BuildContext dialogContext) {
+          bool handled = false;
+          return SyriusModalShell(
+            title: '${context.l10n.send} $amountText ${token.symbol}?',
+            showCloseButton: false,
+            actions: <Widget>[
+              SyriusPillButton(
+                key: const Key('dialog_no_button'),
+                label: context.l10n.cancel,
+                onPressed: () {
+                  if (handled) {
+                    return;
+                  }
+                  handled = true;
+                  Navigator.of(dialogContext).pop(false);
+                },
+              ),
+              SyriusGradientButton(
+                key: const Key('dialog_yes_button'),
+                label: context.l10n.send,
+                height: 36,
+                onPressed: () {
+                  if (handled) {
+                    return;
+                  }
+                  handled = true;
+                  Navigator.of(dialogContext).pop(true);
+                },
+              ),
+            ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SyriusKeyValueRow(
+                  label: context.l10n.to,
+                  value: Wrap(
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: <Widget>[
+                      if (knownLabel != null)
+                        Text(
+                          knownLabel,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                      Text(
+                        WalletUtils.shortenAddress(recipient),
+                        style: tokens.monoStyle(
+                          fontSize: 12.5,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.from,
+                  value: Text(
+                    ZenonAddressUtils.getLabel(_selectedSender),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                ),
+                SyriusKeyValueRow(
+                  label: context.l10n.plasma,
+                  value: Text(
+                    hasFusedPlasma
+                        ? context.l10n.fromFusedQsrNoWait
+                        : context.l10n.powWillBeGenerated,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                if (isFirstTimeRecipient) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.info_outline,
+                          size: 14,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          context.l10n.firstTimeSendingToAddress,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _sendDialogOpen = false);
+      }
+    }
+
+    if (!context.mounted || !(confirmed ?? false)) {
+      return;
+    }
+    if (_isNodeBehind(context)) {
+      unawaited(
+        NotificationUtils.sendNotificationError(
+          SyriusException(context.l10n.waitingForNode),
+          context.l10n.send,
+        ),
+      );
+      return;
+    }
+
+    final InFlightTxTracker? tracker =
+        _tryReadProvider<InFlightTxTracker>(context) ??
+        (sl.isRegistered<InFlightTxTracker>() ? sl<InFlightTxTracker>() : null);
+    final String? trackerId = tracker?.trackSending(
+      fromAddress: _selectedSender,
+      label: context.l10n.sendingAmount(amountText, token.symbol),
+      amountDisplay: amountText,
+      symbol: token.symbol,
+      recipientAddress: recipient,
+      recipientLabel: knownLabel,
+    );
+    _activeTrackerId = trackerId;
     _lastSubmittedRecipient = recipient;
     context.read<SendTransactionBloc>().add(
       SendTransactionInitiate(
@@ -348,6 +728,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         toAddress: recipient,
         amount: amountText.extractDecimals(token.decimals),
         token: token,
+        inFlightTrackerId: trackerId,
       ),
     );
   }
@@ -355,6 +736,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
   @override
   Widget build(BuildContext context) {
     final SyriusThemeTokens tokens = context.syriusTheme;
+    final NodeSyncStatusCubit? syncCubit = _tryReadSyncCubit(context);
 
     return Scaffold(
       backgroundColor: tokens.shellBackground,
@@ -383,240 +765,385 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
       body: SafeArea(
         child: MobileNotificationOverlay(
           child: BlocConsumer<SendTransactionBloc, SendTransactionState>(
-          listenWhen:
-              (SendTransactionState previous, SendTransactionState current) =>
-                  previous.status != current.status,
-          listener: (BuildContext context, SendTransactionState state) {
-            if (state.status == SendTransactionStatus.success) {
-              unawaited(HapticFeedback.mediumImpact());
-              final String? lastSubmitted = _lastSubmittedRecipient?.trim();
-              final String submittedRecipient =
-                  (lastSubmitted != null && lastSubmitted.isNotEmpty)
-                  ? lastSubmitted
-                  : _recipientController.text.trim();
-              _lastSubmittedRecipient = null;
-              if (submittedRecipient.isNotEmpty) {
-                final AppUiPreferencesNotifier? uiPrefs =
-                    _tryReadProvider<AppUiPreferencesNotifier>(context);
-                unawaited(uiPrefs?.recordRecipientUsed(submittedRecipient));
-              }
-              if (sl.isRegistered<NotificationsBloc>() && state.data != null) {
-                unawaited(
-                  sl<NotificationsBloc>().addNotification(
-                    WalletNotification(
-                      title: context.l10n.sent,
-                      details: context.l10n.hashValue(
-                        state.data!.hash.toString(),
-                      ),
-                      timestamp: DateTime.now().millisecondsSinceEpoch,
-                      type: NotificationType.paymentSent,
-                    ),
-                  ),
-                );
-              }
-              _amountController.clear();
-              _recipientController.clear();
-              _dismissedLookalikeAddress = null;
-              final ModalRoute<dynamic>? currentRoute = ModalRoute.of(context);
-              if (!_hasPoppedOnSuccess &&
-                  currentRoute != null &&
-                  currentRoute.isCurrent &&
-                  Navigator.of(context).canPop()) {
-                _hasPoppedOnSuccess = true;
-                Navigator.of(context).pop(true);
-              }
-            } else if (state.status == SendTransactionStatus.failure) {
-              _lastSubmittedRecipient = null;
-              if (state.error != null) {
-                unawaited(HapticFeedback.heavyImpact());
-                unawaited(
-                  NotificationUtils.sendNotificationError(
-                    state.error!,
-                    context.l10n.sendTransaction,
-                  ),
-                );
-              }
-            }
-          },
-          builder: (BuildContext context, SendTransactionState sendState) {
-            final bool isSending =
-                sendState.status == SendTransactionStatus.loading;
-            return BlocConsumer<MultipleBalanceBloc, MultipleBalanceState>(
-              listener:
-                  (BuildContext context, MultipleBalanceState balanceState) {
-                    if (_pendingQrTokenStandard != null) {
-                      setState(() {
-                        _resolvePendingQrToken(context, balanceState);
-                      });
-                    }
-                  },
-              builder:
-                  (BuildContext context, MultipleBalanceState balanceState) {
-                    final Map<String, AccountInfo> balances =
-                        balanceState.data ?? <String, AccountInfo>{};
-                    final List<String> addresses = kDefaultAddressList
-                        .whereType<String>()
-                        .where((String a) => a.isNotEmpty)
-                        .toList(growable: false);
-                    if (_selectedSender.isEmpty && addresses.isNotEmpty) {
-                      _selectedSender = addresses.first;
-                    }
-                    final AccountInfo? accountInfo = balances[_selectedSender];
-                    final List<Token> availableTokens = _tokensForAccount(
-                      accountInfo,
-                    );
-                    final bool selectedTokenAvailable = availableTokens.any(
-                      (Token t) =>
-                          t.tokenStandard == _selectedToken.tokenStandard,
-                    );
-                    final Token selectedToken = selectedTokenAvailable
-                        ? availableTokens.firstWhere(
-                            (Token t) =>
-                                t.tokenStandard == _selectedToken.tokenStandard,
-                          )
-                        : _selectedToken;
-                    final bool awaitingQrToken =
-                        _isAwaitingInitialBalanceResolution(balanceState);
-                    final String? unavailableSelectedTokenError =
-                        !selectedTokenAvailable &&
-                            !awaitingQrToken &&
-                            accountInfo != null
-                        ? context.l10n.tokenNotAvailableInAccount(
-                            _selectedToken.tokenStandard.toString(),
-                          )
-                        : null;
-                    final String? effectiveTokenError =
-                        _qrTokenError ?? unavailableSelectedTokenError;
-                    final BigInt availableBalance = selectedTokenAvailable
-                        ? (accountInfo?.getBalance(
-                                selectedToken.tokenStandard,
-                              ) ??
-                              BigInt.zero)
-                        : BigInt.zero;
-
-                    final String trimmedRecipient = _recipientController.text
-                        .trim();
-                    final String? recipientError = trimmedRecipient.isNotEmpty
-                        ? InputValidators.checkAddress(
-                            trimmedRecipient,
-                            l10n: context.l10n,
-                          )
-                        : null;
-                    final LookalikeAddressMatch? activeLookalike =
-                        recipientError == null
-                        ? _resolveActiveLookalike(context, trimmedRecipient)
-                        : null;
-                    final String? amountError =
-                        _amountController.text.isNotEmpty
-                        ? InputValidators.correctValue(
-                            _amountController.text.trim(),
-                            availableBalance,
-                            selectedToken.decimals,
-                            BigInt.zero,
-                            l10n: context.l10n,
-                          )
-                        : null;
-                    final bool canSubmit =
-                        !isSending &&
-                        !awaitingQrToken &&
-                        selectedTokenAvailable &&
-                        effectiveTokenError == null &&
-                        activeLookalike == null &&
-                        _selectedSender.isNotEmpty &&
-                        trimmedRecipient.isNotEmpty &&
-                        _amountController.text.trim().isNotEmpty &&
-                        recipientError == null &&
-                        amountError == null;
-
-                    return SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(
-                        14,
-                        14,
-                        14,
-                        24 + MediaQuery.viewInsetsOf(context).bottom,
-                      ),
-                      child: SyriusCard(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            if (effectiveTokenError != null) ...<Widget>[
-                              _buildQrTokenErrorBanner(
-                                tokens,
-                                effectiveTokenError,
-                              ),
-                              const SizedBox(height: 14),
-                            ],
-                            _buildSenderSelector(
-                              context,
-                              tokens,
-                              addresses,
-                              balanceState,
-                            ),
-                            const SizedBox(height: 16),
-                            _buildTokenSelector(
-                              context,
-                              tokens,
-                              availableTokens,
-                              selectedToken,
-                              availableBalance,
-                              selectedTokenAvailable: selectedTokenAvailable,
-                            ),
-                            const SizedBox(height: 16),
-                            _buildRecipientField(
-                              context,
-                              tokens,
-                              recipientError,
-                              hasLookalikeWarning: activeLookalike != null,
-                            ),
-                            if (activeLookalike != null) ...<Widget>[
-                              const SizedBox(height: 12),
-                              _buildLookalikeWarning(
-                                context,
-                                tokens,
-                                activeLookalike,
-                                trimmedRecipient,
-                              ),
-                            ],
-                            const SizedBox(height: 16),
-                            _buildAmountField(
-                              context,
-                              tokens,
-                              selectedToken,
-                              availableBalance,
-                              amountError,
-                            ),
-                            const SizedBox(height: 22),
-                            SyriusGradientButton(
-                              key: const Key('mobile_send_submit_button'),
-                              label: context.l10n.send,
-                              icon: Icons.arrow_upward_rounded,
-                              height: 46,
-                              expanded: true,
-                              isLoading: isSending,
-                              onPressed: canSubmit
-                                  ? () => unawaited(
-                                      _confirmAndSend(
-                                        context,
-                                        selectedToken,
-                                        availableBalance,
-                                        selectedTokenAvailable:
-                                            selectedTokenAvailable,
-                                        effectiveTokenError:
-                                            effectiveTokenError,
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          ],
+            listenWhen:
+                (SendTransactionState previous, SendTransactionState current) =>
+                    previous.status != current.status,
+            listener: (BuildContext context, SendTransactionState state) {
+              if (state.status == SendTransactionStatus.success) {
+                unawaited(HapticFeedback.mediumImpact());
+                final InFlightTxTracker? tracker =
+                    _tryReadProvider<InFlightTxTracker>(context) ??
+                    (sl.isRegistered<InFlightTxTracker>()
+                        ? sl<InFlightTxTracker>()
+                        : null);
+                if (_activeTrackerId != null && state.data != null) {
+                  tracker?.markBroadcast(
+                    _activeTrackerId!,
+                    hash: state.data!.hash,
+                  );
+                }
+                _activeTrackerId = null;
+                final String? lastSubmitted = _lastSubmittedRecipient?.trim();
+                final String submittedRecipient =
+                    (lastSubmitted != null && lastSubmitted.isNotEmpty)
+                    ? lastSubmitted
+                    : _recipientController.text.trim();
+                _lastSubmittedRecipient = null;
+                if (submittedRecipient.isNotEmpty) {
+                  final AppUiPreferencesNotifier? uiPrefs =
+                      _tryReadProvider<AppUiPreferencesNotifier>(context);
+                  unawaited(uiPrefs?.recordRecipientUsed(submittedRecipient));
+                }
+                if (sl.isRegistered<NotificationsBloc>() &&
+                    state.data != null) {
+                  unawaited(
+                    sl<NotificationsBloc>().addNotification(
+                      WalletNotification(
+                        title: context.l10n.sent,
+                        details: context.l10n.hashValue(
+                          state.data!.hash.toString(),
                         ),
+                        timestamp: DateTime.now().millisecondsSinceEpoch,
+                        type: NotificationType.paymentSent,
                       ),
-                    );
-                  },
-            );
-          },
+                    ),
+                  );
+                }
+                _amountController.clear();
+                _recipientController.clear();
+                _dismissedLookalikeAddress = null;
+                final ModalRoute<dynamic>? currentRoute = ModalRoute.of(
+                  context,
+                );
+                if (!_hasPoppedOnSuccess &&
+                    currentRoute != null &&
+                    currentRoute.isCurrent &&
+                    Navigator.of(context).canPop()) {
+                  _hasPoppedOnSuccess = true;
+                  Navigator.of(context).pop(true);
+                }
+              } else if (state.status == SendTransactionStatus.failure) {
+                final InFlightTxTracker? tracker =
+                    _tryReadProvider<InFlightTxTracker>(context) ??
+                    (sl.isRegistered<InFlightTxTracker>()
+                        ? sl<InFlightTxTracker>()
+                        : null);
+                if (_activeTrackerId != null) {
+                  tracker?.markFailed(_activeTrackerId!, error: state.error);
+                }
+                _activeTrackerId = null;
+                _lastSubmittedRecipient = null;
+                if (state.error != null) {
+                  unawaited(HapticFeedback.heavyImpact());
+                  unawaited(
+                    NotificationUtils.sendNotificationError(
+                      state.error!,
+                      context.l10n.sendTransaction,
+                    ),
+                  );
+                }
+              }
+            },
+            builder: (BuildContext context, SendTransactionState sendState) {
+              final bool isSending =
+                  sendState.status == SendTransactionStatus.loading;
+              return BlocConsumer<MultipleBalanceBloc, MultipleBalanceState>(
+                listener:
+                    (BuildContext context, MultipleBalanceState balanceState) {
+                      if (_pendingQrTokenStandard != null) {
+                        setState(() {
+                          _resolvePendingQrToken(context, balanceState);
+                        });
+                      }
+                    },
+                builder:
+                    (BuildContext context, MultipleBalanceState balanceState) {
+                      final Map<String, AccountInfo> balances =
+                          balanceState.data ?? <String, AccountInfo>{};
+                      final List<String> addresses = kDefaultAddressList
+                          .whereType<String>()
+                          .where((String a) => a.isNotEmpty)
+                          .toList(growable: false);
+                      if (_selectedSender.isEmpty && addresses.isNotEmpty) {
+                        _selectedSender = addresses.first;
+                      }
+                      final AccountInfo? accountInfo =
+                          balances[_selectedSender];
+                      final List<Token> availableTokens = _tokensForAccount(
+                        accountInfo,
+                      );
+                      final bool selectedTokenAvailable = availableTokens.any(
+                        (Token t) =>
+                            t.tokenStandard == _selectedToken.tokenStandard,
+                      );
+                      final Token selectedToken = selectedTokenAvailable
+                          ? availableTokens.firstWhere(
+                              (Token t) =>
+                                  t.tokenStandard ==
+                                  _selectedToken.tokenStandard,
+                            )
+                          : _selectedToken;
+                      final bool awaitingQrToken =
+                          _isAwaitingInitialBalanceResolution(balanceState);
+                      final String? unavailableSelectedTokenError =
+                          !selectedTokenAvailable &&
+                              !awaitingQrToken &&
+                              accountInfo != null
+                          ? context.l10n.tokenNotAvailableInAccount(
+                              _selectedToken.tokenStandard.toString(),
+                            )
+                          : null;
+                      final String? effectiveTokenError =
+                          _qrTokenError ?? unavailableSelectedTokenError;
+                      final BigInt availableBalance = selectedTokenAvailable
+                          ? (accountInfo?.getBalance(
+                                  selectedToken.tokenStandard,
+                                ) ??
+                                BigInt.zero)
+                          : BigInt.zero;
+
+                      Widget buildForm({required bool isNodeSyncing}) {
+                        return SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+                          child: SyriusCard(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                if (isNodeSyncing) ...<Widget>[
+                                  _buildSyncWarningBanner(context, tokens),
+                                  const SizedBox(height: 14),
+                                ],
+                                if (effectiveTokenError != null) ...<Widget>[
+                                  _buildQrTokenErrorBanner(
+                                    tokens,
+                                    effectiveTokenError,
+                                  ),
+                                  const SizedBox(height: 14),
+                                ],
+                                _buildSenderSelector(
+                                  context,
+                                  tokens,
+                                  addresses,
+                                  balanceState,
+                                ),
+                                const SizedBox(height: 16),
+                                _buildTokenSelector(
+                                  context,
+                                  tokens,
+                                  availableTokens,
+                                  selectedToken,
+                                  availableBalance,
+                                  selectedTokenAvailable:
+                                      selectedTokenAvailable,
+                                ),
+                                const SizedBox(height: 16),
+                                ValueListenableBuilder<String>(
+                                  valueListenable: _recipientTrimmedNotifier,
+                                  builder:
+                                      (
+                                        BuildContext context,
+                                        String trimmedRecipient,
+                                        _,
+                                      ) {
+                                        final String? recipientError =
+                                            trimmedRecipient.isNotEmpty
+                                            ? InputValidators.checkAddress(
+                                                trimmedRecipient,
+                                                l10n: context.l10n,
+                                              )
+                                            : null;
+                                        final LookalikeAddressMatch?
+                                        activeLookalike = recipientError == null
+                                            ? _resolveActiveLookalike(
+                                                context,
+                                                trimmedRecipient,
+                                              )
+                                            : null;
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: <Widget>[
+                                            _buildRecipientField(
+                                              context,
+                                              tokens,
+                                              recipientError,
+                                              hasLookalikeWarning:
+                                                  activeLookalike != null,
+                                            ),
+                                            _buildRecentRecipientChips(
+                                              context,
+                                              tokens,
+                                            ),
+                                            if (activeLookalike !=
+                                                null) ...<Widget>[
+                                              const SizedBox(height: 12),
+                                              _buildLookalikeWarning(
+                                                context,
+                                                tokens,
+                                                activeLookalike,
+                                                trimmedRecipient,
+                                              ),
+                                            ],
+                                          ],
+                                        );
+                                      },
+                                ),
+                                const SizedBox(height: 16),
+                                ValueListenableBuilder<String>(
+                                  valueListenable: _amountTextNotifier,
+                                  builder:
+                                      (
+                                        BuildContext context,
+                                        String amountText,
+                                        _,
+                                      ) {
+                                        final String? amountError =
+                                            amountText.isNotEmpty
+                                            ? InputValidators.correctValue(
+                                                amountText,
+                                                availableBalance,
+                                                selectedToken.decimals,
+                                                BigInt.zero,
+                                                l10n: context.l10n,
+                                              )
+                                            : null;
+                                        return _buildAmountField(
+                                          context,
+                                          tokens,
+                                          selectedToken,
+                                          availableBalance,
+                                          amountText,
+                                          amountError,
+                                        );
+                                      },
+                                ),
+                                const SizedBox(height: 22),
+                                ListenableBuilder(
+                                  listenable: Listenable.merge(<Listenable>[
+                                    _recipientTrimmedNotifier,
+                                    _amountTextNotifier,
+                                  ]),
+                                  builder: (BuildContext context, _) {
+                                    final String trimmedRecipient =
+                                        _recipientTrimmedNotifier.value;
+                                    final String amountText =
+                                        _amountTextNotifier.value;
+                                    final String? recipientError =
+                                        trimmedRecipient.isNotEmpty
+                                        ? InputValidators.checkAddress(
+                                            trimmedRecipient,
+                                            l10n: context.l10n,
+                                          )
+                                        : null;
+                                    final LookalikeAddressMatch?
+                                    activeLookalike = recipientError == null
+                                        ? _resolveActiveLookalike(
+                                            context,
+                                            trimmedRecipient,
+                                          )
+                                        : null;
+                                    final String? amountError =
+                                        amountText.isNotEmpty
+                                        ? InputValidators.correctValue(
+                                            amountText,
+                                            availableBalance,
+                                            selectedToken.decimals,
+                                            BigInt.zero,
+                                            l10n: context.l10n,
+                                          )
+                                        : null;
+                                    final bool canSubmit =
+                                        !isSending &&
+                                        !isNodeSyncing &&
+                                        !awaitingQrToken &&
+                                        selectedTokenAvailable &&
+                                        effectiveTokenError == null &&
+                                        activeLookalike == null &&
+                                        _selectedSender.isNotEmpty &&
+                                        trimmedRecipient.isNotEmpty &&
+                                        amountText.isNotEmpty &&
+                                        recipientError == null &&
+                                        amountError == null;
+
+                                    return SyriusGradientButton(
+                                      key: const Key(
+                                        'mobile_send_submit_button',
+                                      ),
+                                      label: context.l10n.send,
+                                      icon: Icons.arrow_upward_rounded,
+                                      height: 46,
+                                      expanded: true,
+                                      isLoading: isSending,
+                                      onPressed: canSubmit
+                                          ? () => unawaited(
+                                              _confirmAndSend(
+                                                context,
+                                                selectedToken,
+                                                availableBalance,
+                                                selectedTokenAvailable:
+                                                    selectedTokenAvailable,
+                                                effectiveTokenError:
+                                                    effectiveTokenError,
+                                              ),
+                                            )
+                                          : null,
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+
+                      if (syncCubit == null) {
+                        return buildForm(isNodeSyncing: false);
+                      }
+                      return BlocBuilder<
+                        NodeSyncStatusCubit,
+                        NodeSyncStatusState
+                      >(
+                        bloc: syncCubit,
+                        builder: (_, NodeSyncStatusState syncState) {
+                          return buildForm(
+                            isNodeSyncing:
+                                _blocksBehindFromState(syncState) > 0,
+                          );
+                        },
+                      );
+                    },
+              );
+            },
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _buildSyncWarningBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return Container(
+      key: const Key('mobile_send_syncing_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: tokens.warningSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: tokens.warningBorder),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.sync_rounded, size: 17, color: tokens.warning),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              context.l10n.waitingForNode,
+              style: TextStyle(fontSize: 12.5, color: tokens.textPrimary),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -840,21 +1367,33 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     String? errorText, {
     required bool hasLookalikeWarning,
   }) {
+    final bool hasContactsProvider = _uiPrefsNotifier != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text(
-          context.l10n.recipientAddress.toUpperCase(),
-          style: tokens.microLabelStyle(),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                context.l10n.recipientAddress.toUpperCase(),
+                style: tokens.microLabelStyle(),
+              ),
+            ),
+            if (hasContactsProvider)
+              SyriusGhostButton(
+                key: const Key('mobile_send_contacts_button'),
+                label: context.l10n.contacts,
+                icon: Icons.contacts_outlined,
+                fontSize: 11.5,
+                onPressed: () => unawaited(_pickContact(context)),
+              ),
+          ],
         ),
         const SizedBox(height: 6),
         TextField(
           key: const Key('mobile_send_recipient_field'),
           controller: _recipientController,
           style: tokens.monoStyle(color: tokens.textPrimary),
-          onChanged: (_) => setState(() {
-            _dismissedLookalikeAddress = null;
-          }),
           decoration: _fieldDecoration(
             tokens,
             hintText: context.l10n.enterAddress,
@@ -884,12 +1423,75 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     );
   }
 
+  Widget _buildRecentRecipientChips(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    final AppUiPreferencesNotifier? uiPrefs = _uiPrefsNotifier;
+    if (uiPrefs == null) {
+      return const SizedBox.shrink();
+    }
+    return ListenableBuilder(
+      listenable: uiPrefs,
+      builder: (BuildContext context, _) {
+        final List<String> recents = uiPrefs.recentRecipientAddresses(limit: 8);
+        if (recents.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                context.l10n.recent.toUpperCase(),
+                style: tokens.microLabelStyle(),
+              ),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                key: const Key('mobile_send_recent_recipients'),
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    for (int i = 0; i < recents.length; i++) ...<Widget>[
+                      if (i > 0) const SizedBox(width: 6),
+                      SyriusPillButton(
+                        key: Key('mobile_send_recent_chip_${recents[i]}'),
+                        label:
+                            _knownLabelFor(uiPrefs, recents[i]) ??
+                            WalletUtils.shortenAddress(recents[i]),
+                        compact: true,
+                        onPressed: () => setState(() {
+                          _dismissedLookalikeAddress = null;
+                          _recipientController.text = recents[i];
+                        }),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildLookalikeWarning(
     BuildContext context,
     SyriusThemeTokens tokens,
     LookalikeAddressMatch match,
     String typed,
   ) {
+    final AccountBlock? dustBlock = _findRecentDustFrom(context, typed);
+    final int dustTsMs = dustBlock?.confirmationTimestampMs ?? 0;
+    final String dustWhen = dustTsMs > 0
+        ? formatMobileRelativeAge(context, dustTsMs)
+        : '';
+    final String dustSuffix = dustBlock != null && dustTsMs > 0
+        ? ' ${context.l10n.dustTransferArrivedAgo(dustWhen)}'
+        : '';
+
     return Container(
       key: const Key('mobile_send_lookalike_warning'),
       padding: const EdgeInsets.all(12),
@@ -927,7 +1529,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            context.l10n.sameFirstAndLastDifferentMiddle,
+            '${context.l10n.sameFirstAndLastDifferentMiddle}$dustSuffix',
             style: TextStyle(
               fontSize: 12,
               height: 1.35,
@@ -959,8 +1561,8 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                 label: context.l10n.useName(match.label),
                 compact: true,
                 onPressed: () => setState(() {
-                  _recipientController.text = match.address;
                   _dismissedLookalikeAddress = null;
+                  _recipientController.text = match.address;
                 }),
               ),
               SyriusGhostButton(
@@ -1025,8 +1627,10 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
     SyriusThemeTokens tokens,
     Token selectedToken,
     BigInt availableBalance,
+    String amountText,
     String? errorText,
   ) {
+    final double? parsedAmount = double.tryParse(amountText);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -1044,7 +1648,6 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
             color: tokens.textPrimary,
           ),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          onChanged: (_) => setState(() {}),
           inputFormatters: FormatUtils.getAmountTextInputFormatters(
             _amountController.text,
           ),
@@ -1059,17 +1662,49 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
                 color: tokens.znnGreen,
                 onPressed: availableBalance > BigInt.zero
                     ? () {
-                        setState(() {
-                          _amountController.text = availableBalance.addDecimals(
-                            selectedToken.decimals,
-                          );
-                        });
+                        _amountController.text = availableBalance.addDecimals(
+                          selectedToken.decimals,
+                        );
                       }
                     : null,
               ),
             ),
           ),
         ),
+        if (_fiatPriceService != null &&
+            _uiPrefsNotifier != null &&
+            parsedAmount != null &&
+            parsedAmount > 0 &&
+            errorText == null)
+          ListenableBuilder(
+            listenable: Listenable.merge(<Listenable>[
+              _fiatPriceService!,
+              _uiPrefsNotifier!,
+            ]),
+            builder: (BuildContext context, _) {
+              if (!_uiPrefsNotifier!.showFiatValues) {
+                return const SizedBox.shrink();
+              }
+              final double? usd = _fiatPriceService!.usdValueForDecimal(
+                tokenStandard: selectedToken.tokenStandard,
+                coinAmount: parsedAmount,
+              );
+              if (usd == null) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  FiatPriceService.formatUsd(usd, approximate: true),
+                  key: const Key('mobile_send_fiat_estimate'),
+                  style: tokens.monoStyle(
+                    fontSize: 12,
+                    color: tokens.textMuted,
+                  ),
+                ),
+              );
+            },
+          ),
       ],
     );
   }

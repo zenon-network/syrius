@@ -673,7 +673,7 @@ void main() {
             FlutterSecureCredentialStore.nonInteractiveIOSOptions;
         expect(nonInteractive.accessibility, KeychainAccessibility.passcode);
         expect(nonInteractive.accessControlFlags, isEmpty);
-        expect(nonInteractive.authenticationUIBehavior, 'u_OpF');
+        expect(nonInteractive.authenticationUIBehavior, 'u_AuthUIF');
 
         int localAuthCalls = 0;
         final _FakeBiometricAuthenticator iosAuth =
@@ -1544,8 +1544,8 @@ void main() {
     });
 
     test(
-      'SplashBloc full wallet reset clears cold Android biometric credential '
-      'before wiping the shared-prefs box',
+      'SplashBloc full wallet reset deletes cache, HTLC, and Web3 data before '
+      'clearing cold Android biometric credential via carried enrollment hint',
       () async {
         const String walletPath = '/app/wallets/only_wallet';
         final _FakeBiometricAuthenticator androidAuth =
@@ -1553,6 +1553,10 @@ void main() {
         final _FakeOsBiometricCredentialStore coldStore =
             _FakeOsBiometricCredentialStore(isAndroid: true, isIOS: false);
         final _InMemoryPrefs prefs = _InMemoryPrefs();
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        sharedPrefsService = prefs;
+        addTearDown(() => sharedPrefsService = previousPrefs);
+
         String? activeWalletPath = walletPath;
         final DefaultMobileAuthService authService = DefaultMobileAuthService(
           capabilities: const RuntimePlatformCapabilities.android(),
@@ -1574,6 +1578,7 @@ void main() {
         // Simulate a cold Android restart where the keystore is locked and the
         // enrollment hint lives only in kSharedPrefsBox.
         coldStore.androidUnlockedInProcess = false;
+        final List<String> order = <String>[];
 
         final SplashBloc bloc = SplashBloc(
           capabilities: const RuntimePlatformCapabilities.android(),
@@ -1587,19 +1592,26 @@ void main() {
           closeHive: () async {},
           deleteCacheBox: (String boxName) async {
             if (boxName == kSharedPrefsBox) {
+              order.add('deletePrefsBox');
               prefs.data.clear();
             }
           },
-          deleteWeb3Cache: () async {},
-          deleteHtlcDatabase: () async {},
+          deleteWeb3Cache: () async {
+            order.add('deleteWeb3Cache');
+          },
+          deleteHtlcDatabase: () async {
+            order.add('deleteHtlcDatabase');
+          },
           deleteLegacyHtlcBoxes: () async {},
           deleteKeyStoreBox: () async {},
           closeAndDeleteWalletFile: () async {
             activeWalletPath = null;
           },
           discoverRemainingWallets: (_) async => const <WalletFileMetadata>[],
-          clearBiometricCredentialForWallet: (String? path) =>
-              authService.clearStoredCredential(walletPath: path),
+          clearBiometricCredentialForWallet: (String? path) async {
+            order.add('clearBiometricCredential');
+            await authService.clearStoredCredential(walletPath: path);
+          },
           getWalletPath: () => activeWalletPath,
           getSelectedNode: () => null,
         );
@@ -1617,8 +1629,22 @@ void main() {
           ]),
         );
 
+        expect(order, <String>[
+          'deletePrefsBox',
+          'deleteHtlcDatabase',
+          'deleteWeb3Cache',
+          'clearBiometricCredential',
+        ]);
         expect(coldStore.isEmpty, isTrue);
         expect(coldStore.deleteCalls, greaterThan(0));
+        expect(
+          prefs.get(
+            DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+              walletPath,
+            ),
+          ),
+          isNull,
+        );
       },
     );
 
@@ -1753,7 +1779,7 @@ void main() {
 
         expect(biometricAttempts, 2);
         expect(coldStore.isEmpty, isTrue);
-        expect(prefs.get(hintKey), isFalse);
+        expect(prefs.get(hintKey), isNull);
         expect(deletePrefsBoxCalls, 1);
         expect(deleteHtlcDbCalls, 1);
         expect(deleteWeb3Calls, 1);

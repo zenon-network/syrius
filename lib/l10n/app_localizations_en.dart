@@ -937,8 +937,16 @@ class AppLocalizationsEn extends AppLocalizations {
       'This option will delete the wallet cache and close the application';
 
   @override
+  String get deleteWalletCacheAndRestartApp =>
+      'This option will delete the wallet cache and restart the application';
+
+  @override
   String get deletesEncryptedWalletFileFromComputer =>
       'This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.';
+
+  @override
+  String get deletesEncryptedWalletFileFromDevice =>
+      'This deletes the encrypted wallet file from this device. You will need the seed phrase or a Seed Vault to recover it.';
 
   @override
   String get deposit => 'Deposit';
@@ -3401,6 +3409,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tapToSelectFile => 'Tap to select a file';
 
   @override
+  String get tapToSkip => 'Tap to skip';
+
+  @override
   String get textScaleChangeFailed => 'Text scale change failed';
 
   @override
@@ -3431,6 +3442,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get thisComputer => 'This computer';
+
+  @override
+  String get thisDevice => 'This device';
 
   @override
   String thisIsYourWordsSeed(int wordCount) {
@@ -3611,6 +3625,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Type your seed, or drop a wallet file';
 
   @override
+  String get typeSeedOrSelectWalletFile =>
+      'Type your seed, or select a wallet file';
+
+  @override
   String typeSporkNameToConfirm(String name) {
     return 'Type \"$name\" to confirm activating this spork from the selected address.';
   }
@@ -3638,6 +3656,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get undelegate => 'UNDELEGATE';
+
+  @override
+  String get undelegated => 'Undelegated';
 
   @override
   String get unknownAddress => 'Unknown address';
@@ -3856,6 +3877,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String walletAlreadyOnThisComputer(String walletName) {
     return 'This wallet is already on this computer ($walletName).';
+  }
+
+  @override
+  String walletAlreadyOnThisDevice(String walletName) {
+    return 'This wallet is already on this device ($walletName).';
   }
 
   @override

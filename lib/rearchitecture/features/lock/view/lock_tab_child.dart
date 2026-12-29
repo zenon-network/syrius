@@ -178,6 +178,9 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
           return;
         }
       }
+      if (platformCapabilities.isMobile) {
+        return;
+      }
       final AppUiPreferencesNotifier? uiPrefs =
           widget.uiPreferences ?? _maybeReadUiPreferences(context);
       if (uiPrefs?.autoCheckUpdates != true) {
@@ -1207,14 +1210,19 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
   Widget _buildFooterStrip(BuildContext context, SyriusThemeTokens tokens) {
     final NodeSyncStatusCubit? syncCubit = _maybeReadSyncCubit(context);
-    final ReleaseUpdateService? updateService =
-        widget.releaseUpdateService ?? _maybeReadReleaseUpdateService(context);
-    final String nodeLabel = kCurrentNode == kEmbeddedNode
+    final ReleaseUpdateService? updateService = platformCapabilities.isMobile
+        ? null
+        : (widget.releaseUpdateService ??
+              _maybeReadReleaseUpdateService(context));
+    final String rawNodeLabel = kCurrentNode == kEmbeddedNode
         ? context.l10n.embeddedNode
         : (kCurrentNode ??
               (platformCapabilities.supportsEmbeddedNode
                   ? context.l10n.embeddedNode
                   : context.l10n.node));
+    final String nodeLabel = rawNodeLabel.contains('://')
+        ? InputValidators.redactNodeUrlForDisplay(rawNodeLabel)
+        : rawNodeLabel;
 
     Widget buildStripRow(Color dotColor, int height) {
       return SyriusCard(
@@ -1232,27 +1240,42 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
               ),
             ),
             const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                nodeLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      nodeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ),
+                  if (height > 0) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Text(
+                      '#${_intFormat.format(height)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.monoStyle(
+                        fontSize: 12,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            if (height > 0) ...<Widget>[
+            if (updateService != null) ...<Widget>[
               const SizedBox(width: 8),
-              Text(
-                '#${_intFormat.format(height)}',
-                style: tokens.monoStyle(
-                  fontSize: 12,
-                  color: tokens.textPrimary,
-                ),
+              Flexible(
+                flex: 0,
+                child: _buildReleaseUpdatePill(context, tokens, updateService),
               ),
             ],
-            const Spacer(),
-            if (updateService != null)
-              _buildReleaseUpdatePill(context, tokens, updateService),
           ],
         ),
       );

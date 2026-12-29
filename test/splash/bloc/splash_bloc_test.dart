@@ -53,6 +53,13 @@ class _MockAccountBlockUtils extends Mock implements AccountBlockUtils {}
 
 class _MockAutoReceiveTxWorker extends Mock implements AutoReceiveTxWorker {}
 
+class _MockWalletFile extends Mock implements WalletFile {}
+
+class _MockHtlcSwapLocalStorageApi extends Mock
+    implements HtlcSwapLocalStorageApi {}
+
+class _MockHtlcSwapSyncService extends Mock implements HtlcSwapSyncService {}
+
 class _FakeAddress extends Fake implements Address {}
 
 class _FakeHash extends Fake implements Hash {}
@@ -235,6 +242,185 @@ void main() {
         expect(callLog, isNot(contains('deleteCacheBox:$kAddressLabelsBox')));
         expect(callLog, isNot(contains('deleteCacheBox:$kFavoriteTokensBox')));
         expect(callLog, isNot(contains('deleteCacheBox:$kSharedPrefsBox')));
+      },
+    );
+
+    blocTest<SplashBloc, SplashState>(
+      'deleteCache flow on mobile restarts via initApp instead of calling '
+      'exitApp',
+      setUp: () {
+        walletPath = '/tmp/wallet';
+        selectedNode = 'wss://my.hc1node.com:35998';
+      },
+      build: () => SplashBloc(
+        capabilities: const RuntimePlatformCapabilities.ios(),
+        walletFileExists: (_) => true,
+        teardownWalletSession: () async => callLog.add('teardownWalletSession'),
+        setWalletInitIncomplete: () => callLog.add('setWalletInitIncomplete'),
+        clearLastNotification: () async => callLog.add('clearLastNotification'),
+        stopWebSocketClient: () => callLog.add('stopWebSocketClient'),
+        clearAutoReceivePool: () => callLog.add('clearAutoReceivePool'),
+        clearSharedWalletState: () async =>
+            callLog.add('clearSharedWalletState'),
+        stopHtlcSwapSync: () async => callLog.add('stopHtlcSwapSync'),
+        closeHtlcSwapStorage: () async => callLog.add('closeHtlcSwapStorage'),
+        closeHive: () async => callLog.add('closeHive'),
+        reopenSharedPrefs: () async => callLog.add('reopenSharedPrefs'),
+        deleteCacheBox: (String boxName) async =>
+            callLog.add('deleteCacheBox:$boxName'),
+        getWalletPath: () => walletPath,
+        getSelectedNode: () => selectedNode,
+        exitApp: () => callLog.add('exitApp'),
+      ),
+      act: (SplashBloc bloc) => bloc.add(
+        SplashStarted(
+          flow: SplashFlow.deleteCache,
+          initApp: () async => callLog.add('initApp'),
+        ),
+      ),
+      expect: () => const <SplashState>[
+        SplashInProgress(),
+        SplashNavigateTo(SplashDestination.home),
+      ],
+      verify: (_) {
+        expect(callLog, <String>[
+          'teardownWalletSession',
+          'setWalletInitIncomplete',
+          'clearLastNotification',
+          'stopWebSocketClient',
+          'clearAutoReceivePool',
+          'clearSharedWalletState',
+          'stopHtlcSwapSync',
+          'closeHtlcSwapStorage',
+          'closeHive',
+          for (final String box in kCacheOnlyBoxesToBeDeleted)
+            'deleteCacheBox:$box',
+          'reopenSharedPrefs',
+          'initApp',
+        ]);
+        expect(callLog, isNot(contains('exitApp')));
+      },
+    );
+
+    test(
+      'deleteCache flow on mobile tears down open wallet file, WalletConnect '
+      'session, and HTLC storage via InitUtils.teardownWalletSession before '
+      'restarting to Lock',
+      () async {
+        final WalletFile? previousWalletFile = kWalletFile;
+        final bool previousWalletInitCompleted = kWalletInitCompleted;
+        final bool hadWc = sl.isRegistered<IWeb3WalletService>();
+        final IWeb3WalletService? prevWc = hadWc
+            ? sl<IWeb3WalletService>()
+            : null;
+        final bool hadSwapStorage = sl.isRegistered<HtlcSwapLocalStorageApi>();
+        final HtlcSwapLocalStorageApi? prevSwapStorage = hadSwapStorage
+            ? sl<HtlcSwapLocalStorageApi>()
+            : null;
+        final bool hadSwapSync = sl.isRegistered<HtlcSwapSyncService>();
+        final HtlcSwapSyncService? prevSwapSync = hadSwapSync
+            ? sl<HtlcSwapSyncService>()
+            : null;
+
+        final _MockWalletFile openWalletFile = _MockWalletFile();
+        when(openWalletFile.close).thenAnswer((_) async {});
+        final _MockWeb3WalletService wc = _MockWeb3WalletService();
+        when(wc.lockWalletSession).thenAnswer((_) async {});
+        final _MockHtlcSwapLocalStorageApi swapStorage =
+            _MockHtlcSwapLocalStorageApi();
+        when(
+          () => swapStorage.close(
+            clearActiveFile: any(named: 'clearActiveFile'),
+          ),
+        ).thenAnswer((_) async {});
+        final _MockHtlcSwapSyncService swapSync = _MockHtlcSwapSyncService();
+        when(swapSync.stop).thenAnswer((_) async {});
+
+        if (hadWc) {
+          await sl.unregister<IWeb3WalletService>();
+        }
+        sl.registerSingleton<IWeb3WalletService>(wc);
+        if (hadSwapStorage) {
+          await sl.unregister<HtlcSwapLocalStorageApi>();
+        }
+        sl.registerSingleton<HtlcSwapLocalStorageApi>(swapStorage);
+        if (hadSwapSync) {
+          await sl.unregister<HtlcSwapSyncService>();
+        }
+        sl.registerSingleton<HtlcSwapSyncService>(swapSync);
+
+        kWalletFile = openWalletFile;
+        kWalletInitCompleted = true;
+
+        addTearDown(() async {
+          kWalletFile = previousWalletFile;
+          kWalletInitCompleted = previousWalletInitCompleted;
+          if (sl.isRegistered<IWeb3WalletService>()) {
+            await sl.unregister<IWeb3WalletService>();
+          }
+          if (prevWc != null) {
+            sl.registerSingleton<IWeb3WalletService>(prevWc);
+          }
+          if (sl.isRegistered<HtlcSwapLocalStorageApi>()) {
+            await sl.unregister<HtlcSwapLocalStorageApi>();
+          }
+          if (prevSwapStorage != null) {
+            sl.registerSingleton<HtlcSwapLocalStorageApi>(prevSwapStorage);
+          }
+          if (sl.isRegistered<HtlcSwapSyncService>()) {
+            await sl.unregister<HtlcSwapSyncService>();
+          }
+          if (prevSwapSync != null) {
+            sl.registerSingleton<HtlcSwapSyncService>(prevSwapSync);
+          }
+        });
+
+        bool exitCalled = false;
+        bool initAppSawClosedWallet = false;
+        final SplashBloc bloc = SplashBloc(
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          walletFileExists: (_) => true,
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          clearSharedWalletState: () async {},
+          closeHive: () async {},
+          reopenSharedPrefs: () async {},
+          deleteCacheBox: (_) async {},
+          getWalletPath: () => '/app/wallets/main_wallet',
+          getSelectedNode: () => 'wss://my.hc1node.com:35998',
+          exitApp: () => exitCalled = true,
+        );
+        addTearDown(bloc.close);
+
+        bloc.add(
+          SplashStarted(
+            flow: SplashFlow.deleteCache,
+            initApp: () async {
+              initAppSawClosedWallet =
+                  kWalletFile == null && !kWalletInitCompleted;
+            },
+          ),
+        );
+
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(const <SplashState>[
+            SplashInProgress(),
+            SplashNavigateTo(SplashDestination.home),
+          ]),
+        );
+
+        expect(kWalletFile, isNull);
+        expect(kWalletInitCompleted, isFalse);
+        expect(initAppSawClosedWallet, isTrue);
+        expect(exitCalled, isFalse);
+        verify(openWalletFile.close).called(1);
+        verify(wc.lockWalletSession).called(1);
+        verify(swapSync.stop).called(greaterThanOrEqualTo(1));
+        verify(
+          () => swapStorage.close(clearActiveFile: true),
+        ).called(greaterThanOrEqualTo(1));
       },
     );
 
@@ -1975,7 +2161,7 @@ void main() {
             walletPath = null;
           },
           clearBiometricCredentialForWallet: (String? deletedPath) async {
-            expect(walletPath, isNull);
+            expect(walletPath, '/tmp/wallets/WalletB');
             clearedBiometricPaths.add(deletedPath);
           },
           discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
@@ -2971,6 +3157,113 @@ void main() {
             cacheDirectory: any(named: 'cacheDirectory'),
           ),
         );
+      },
+    );
+
+    test(
+      'single-wallet reset finishes local cleanup and selects surviving wallet '
+      'before biometric deletion throws, then retries only biometric deletion',
+      () async {
+        String? currentWalletPath = '/tmp/wallets/WalletA';
+        int deleteHtlcCalls = 0;
+        int deleteAddressesCalls = 0;
+        int clearFailedAttemptsCalls = 0;
+        int selectRemainingCalls = 0;
+        int biometricAttempts = 0;
+        final List<String?> clearedBiometricPaths = <String?>[];
+
+        final SplashBloc bloc = SplashBloc(
+          setWalletInitIncomplete: () {},
+          clearLastNotification: () async {},
+          stopWebSocketClient: () {},
+          clearAutoReceivePool: () {},
+          clearSharedWalletState: () async {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+          closeAndDeleteWalletFile: () async {
+            currentWalletPath = null;
+          },
+          discoverRemainingWallets: (_) async => const <WalletFileMetadata>[
+            WalletFileMetadata(
+              walletPath: '/tmp/wallets/WalletB',
+              displayName: 'WalletB',
+              walletType: keyStoreWalletType,
+              baseAddress: 'z1qzmzssx28dc0fmvlca05hyxk2kgkgu7n0cj8pl',
+            ),
+          ],
+          peekWalletBaseAddress: (_) async =>
+              'z1qq9n7fpaqd8lpcljandzmx4xtku9w4ftwyg0mq',
+          deleteSingleWalletHtlcDatabase: (_) async {
+            deleteHtlcCalls += 1;
+          },
+          deleteSingleWalletAddresses: (_) async {
+            deleteAddressesCalls += 1;
+          },
+          clearSingleWalletFailedAttempts: (_) async {
+            clearFailedAttemptsCalls += 1;
+          },
+          selectRemainingWallet: (String nextPath) async {
+            selectRemainingCalls += 1;
+            currentWalletPath = nextPath;
+          },
+          clearBiometricCredentialForWallet: (String? deletedPath) async {
+            biometricAttempts += 1;
+            clearedBiometricPaths.add(deletedPath);
+            if (biometricAttempts == 1) {
+              throw StateError('user cancelled biometric prompt');
+            }
+          },
+          getWalletPath: () => currentWalletPath,
+          getSelectedNode: () => kEmbeddedNode,
+        );
+        addTearDown(bloc.close);
+
+        // Attempt 1: local cleanup and surviving wallet selection complete
+        // even though biometric deletion throws.
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(<Matcher>[
+            isA<SplashInProgress>(),
+            isA<SplashFailure>().having(
+              (SplashFailure f) => f.failedWhileClearing,
+              'failedWhileClearing',
+              isTrue,
+            ),
+          ]),
+        );
+
+        expect(currentWalletPath, '/tmp/wallets/WalletB');
+        expect(deleteHtlcCalls, 1);
+        expect(deleteAddressesCalls, 1);
+        expect(clearFailedAttemptsCalls, 1);
+        expect(selectRemainingCalls, 1);
+        expect(clearedBiometricPaths, <String?>['/tmp/wallets/WalletA']);
+
+        // Attempt 2: retry runs only biometric deletion without repeating
+        // already completed steps.
+        bloc.add(
+          SplashStarted(flow: SplashFlow.resetWallet, initApp: () async {}),
+        );
+        await expectLater(
+          bloc.stream,
+          emitsInOrder(const <SplashState>[
+            SplashInProgress(),
+            SplashNavigateTo(SplashDestination.home),
+          ]),
+        );
+
+        expect(biometricAttempts, 2);
+        expect(deleteHtlcCalls, 1);
+        expect(deleteAddressesCalls, 1);
+        expect(clearFailedAttemptsCalls, 1);
+        expect(selectRemainingCalls, 1);
+        expect(clearedBiometricPaths, <String?>[
+          '/tmp/wallets/WalletA',
+          '/tmp/wallets/WalletA',
+        ]);
       },
     );
   });

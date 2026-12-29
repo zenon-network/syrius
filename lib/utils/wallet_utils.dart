@@ -39,6 +39,7 @@ final class WalletRenameMetadataSnapshot {
     required this.oldPath,
     this.oldFailedAttempts,
     this.oldUnfinishedAttempt,
+    this.oldBackupStatusRaw,
     this.legacyHtlcOwnerMatched = false,
     this.legacyWcOwnerMatched = false,
   });
@@ -52,6 +53,9 @@ final class WalletRenameMetadataSnapshot {
   /// Original persisted unfinished unlock attempt marker under [oldPath], if
   /// any.
   final bool? oldUnfinishedAttempt;
+
+  /// Original serialized `WalletBackupStore` record under [oldPath], if any.
+  final Object? oldBackupStatusRaw;
 
   /// Whether `InitUtils.legacyHtlcSwapOwnerWalletPathKey` pointed to [oldPath].
   final bool legacyHtlcOwnerMatched;
@@ -1087,6 +1091,16 @@ class WalletUtils {
     await WalletUnlockBloc.clearFailedAttemptsForWallet(walletPath);
   }
 
+  /// Clears the persisted per-wallet backup status record exclusively for
+  /// [walletPath].
+  static Future<void> clearBackupStatusForWallet(String? walletPath) async {
+    final String? backupKey = walletBackupStatusStorageKey(walletPath);
+    if (backupKey == null || sharedPrefsService == null) {
+      return;
+    }
+    await sharedPrefsService!.put(backupKey, null);
+  }
+
   /// Removes local per-wallet state associated with a deleted wallet at
   /// [walletPath] (and optional [baseAddress]): its per-wallet failed unlock
   /// attempt counter, and — only when no other remaining wallet file shares
@@ -1247,6 +1261,10 @@ class WalletUtils {
     final Object? rawUnfinished = oldUnfinishedKey != null
         ? sharedPrefsService!.get(oldUnfinishedKey)
         : null;
+    final String? oldBackupKey = walletBackupStatusStorageKey(oldPath);
+    final Object? rawBackupStatus = oldBackupKey != null
+        ? sharedPrefsService!.get(oldBackupKey)
+        : null;
     final Object? rawLegacyOwner = sharedPrefsService!.get(
       InitUtils.legacyHtlcSwapOwnerWalletPathKey,
     );
@@ -1267,6 +1285,7 @@ class WalletUtils {
       oldPath: oldPath,
       oldFailedAttempts: rawFailed is int ? rawFailed : null,
       oldUnfinishedAttempt: rawUnfinished is bool ? rawUnfinished : null,
+      oldBackupStatusRaw: rawBackupStatus,
       legacyHtlcOwnerMatched: legacyOwnerMatched,
       legacyWcOwnerMatched: legacyWcOwnerMatched,
     );
@@ -1323,12 +1342,29 @@ class WalletUtils {
         ? sharedPrefsService!.get(newUnfinishedKey)
         : null;
 
+    final String? oldBackupKey = walletBackupStatusStorageKey(oldPath);
+    final String? newBackupKey = walletBackupStatusStorageKey(newPath);
+    final bool hasBackupValue = source.oldBackupStatusRaw != null;
+    final bool distinctBackupKey =
+        oldBackupKey != null &&
+        newBackupKey != null &&
+        oldBackupKey != newBackupKey;
+    final bool writeBackupKey =
+        newBackupKey != null &&
+        hasBackupValue &&
+        (distinctBackupKey || snapshot != null);
+    final Object? prevNewBackup = writeBackupKey
+        ? sharedPrefsService!.get(newBackupKey)
+        : null;
+
     bool copiedFailed = false;
     bool copiedUnfinished = false;
+    bool copiedBackup = false;
     bool updatedLegacyOwner = false;
     bool updatedLegacyWcOwner = false;
     bool deletedOldFailed = false;
     bool deletedOldUnfinished = false;
+    bool deletedOldBackup = false;
 
     try {
       // Phase 1: durably write all destination keys before deleting any source
@@ -1343,6 +1379,10 @@ class WalletUtils {
           source.oldUnfinishedAttempt,
         );
         copiedUnfinished = true;
+      }
+      if (writeBackupKey) {
+        await sharedPrefsService!.put(newBackupKey, source.oldBackupStatusRaw);
+        copiedBackup = true;
       }
       if (source.legacyHtlcOwnerMatched) {
         await sharedPrefsService!.put(
@@ -1368,6 +1408,10 @@ class WalletUtils {
       if (distinctUnfinishedKey && hasUnfinishedValue) {
         await sharedPrefsService!.put(oldUnfinishedKey, null);
         deletedOldUnfinished = true;
+      }
+      if (distinctBackupKey && hasBackupValue) {
+        await sharedPrefsService!.put(oldBackupKey, null);
+        deletedOldBackup = true;
       }
     } on Object {
       bool rollbackComplete = true;
@@ -1396,6 +1440,26 @@ class WalletUtils {
           path.normalize(oldPath),
         )) {
           rollbackComplete = false;
+        }
+      }
+
+      if (writeBackupKey) {
+        bool oldBackupIntact = !deletedOldBackup;
+        if (deletedOldBackup && oldBackupKey != null) {
+          oldBackupIntact = await safePut(
+            oldBackupKey,
+            source.oldBackupStatusRaw,
+          );
+          if (!oldBackupIntact) {
+            rollbackComplete = false;
+          }
+        }
+        // Only remove/revert the destination copy if the source copy is
+        // durably intact; never delete the only remaining copy.
+        if (copiedBackup && distinctBackupKey && oldBackupIntact) {
+          if (!await safePut(newBackupKey, prevNewBackup)) {
+            rollbackComplete = false;
+          }
         }
       }
 

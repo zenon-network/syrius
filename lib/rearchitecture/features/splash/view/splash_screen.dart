@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:lottie/lottie.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -298,7 +299,9 @@ class _ViewState extends State<_View> {
                           child: IgnorePointer(
                             child: Center(
                               child: Text(
-                                context.l10n.clickOrPressAKeyToSkip,
+                                platformCapabilities.isMobile
+                                    ? context.l10n.tapToSkip
+                                    : context.l10n.clickOrPressAKeyToSkip,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   fontSize: 12,

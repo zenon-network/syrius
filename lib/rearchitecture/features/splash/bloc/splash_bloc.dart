@@ -25,6 +25,7 @@ part 'splash_state.dart';
 class SplashBloc extends Bloc<SplashEvent, SplashState> {
   /// Creates a [SplashBloc].
   SplashBloc({
+    Future<void> Function()? teardownWalletSession,
     void Function()? setWalletInitIncomplete,
     Future<void> Function()? clearLastNotification,
     FutureOr<void> Function()? stopWebSocketClient,
@@ -33,6 +34,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     Future<void> Function()? stopHtlcSwapSync,
     Future<void> Function()? closeHtlcSwapStorage,
     Future<void> Function()? closeHive,
+    Future<void> Function()? reopenSharedPrefs,
     Future<void> Function(String boxName)? deleteCacheBox,
     Future<void> Function()? deleteWeb3Cache,
     Future<void> Function()? deleteHtlcDatabase,
@@ -57,7 +59,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     void Function()? exitApp,
     this._capabilities,
     this._walletFileExists,
-  }) : _setWalletInitIncomplete =
+  }) : _teardownWalletSession =
+           teardownWalletSession ?? _defaultTeardownWalletSession,
+       _setWalletInitIncomplete =
            setWalletInitIncomplete ?? _defaultSetWalletInitIncomplete,
        _clearLastNotification =
            clearLastNotification ?? _defaultClearLastNotification,
@@ -71,6 +75,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
        _closeHtlcSwapStorage =
            closeHtlcSwapStorage ?? _defaultCloseHtlcSwapStorage,
        _closeHive = closeHive ?? Hive.close,
+       _reopenSharedPrefs = reopenSharedPrefs ?? _defaultReopenSharedPrefs,
        _deleteCacheBox = deleteCacheBox ?? Hive.deleteBoxFromDisk,
        _deleteWeb3CacheOverride = deleteWeb3Cache,
        _deleteHtlcDatabaseOverride = deleteHtlcDatabase,
@@ -105,6 +110,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     on<SplashStarted>(_onSplashStarted, transformer: droppable());
   }
 
+  final Future<void> Function() _teardownWalletSession;
   final void Function() _setWalletInitIncomplete;
   final Future<void> Function() _clearLastNotification;
   final FutureOr<void> Function() _stopWebSocketClient;
@@ -113,6 +119,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   final Future<void> Function() _stopHtlcSwapSync;
   final Future<void> Function() _closeHtlcSwapStorage;
   final Future<void> Function() _closeHive;
+  final Future<void> Function() _reopenSharedPrefs;
   final Future<void> Function(String boxName) _deleteCacheBox;
   final Future<void> Function()? _deleteWeb3CacheOverride;
   final Future<void> Function()? _deleteHtlcDatabaseOverride;
@@ -182,11 +189,28 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
             ),
           );
         case SplashFlow.deleteCache:
-          clearingWalletData = true;
-          await _deleteCacheOnly();
-          clearingWalletData = false;
-          emit(const SplashCacheDeleted());
-          _exitApp();
+          final PlatformCapabilities caps =
+              _capabilities ?? platformCapabilities;
+          if (caps.isMobile) {
+            await _teardownWalletSession();
+            _setWalletInitIncomplete();
+            await _clearLastNotification();
+            await _stopWebSocketClient();
+            _clearAutoReceivePool();
+            await _clearSharedWalletState();
+            clearingWalletData = true;
+            await _deleteCacheOnly();
+            await _reopenSharedPrefs();
+            clearingWalletData = false;
+            await event.initApp();
+            emit(SplashNavigateTo(_resolveDestination()));
+          } else {
+            clearingWalletData = true;
+            await _deleteCacheOnly();
+            clearingWalletData = false;
+            emit(const SplashCacheDeleted());
+            _exitApp();
+          }
         case SplashFlow.resetWallet:
           await _resetWallet(
             event.initApp,
@@ -412,23 +436,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _deleteKeyStoreBox();
       pending.keyStoreBoxDeleted = true;
     }
-    Object? biometricError;
-    StackTrace? biometricStackTrace;
-    if (!pending.biometricCleared) {
-      // Clear biometric credentials BEFORE deleting the shared-prefs cache box
-      // so cold Android KeyStore cleanup still observes the persisted
-      // enrollment hint. If biometric cleanup throws, preserve the pending
-      // enrollment hint across cache deletion and continue independent cleanup
-      // (HTLC sync stop, cache deletion, HTLC/Web3 cleanup) before rethrowing
-      // so a retry can finish biometric erasure.
-      try {
-        await _clearBiometricCredentialForWalletPath(pending.deletingPath);
-        pending.biometricCleared = true;
-      } on Object catch (error, stackTrace) {
-        biometricError = error;
-        biometricStackTrace = stackTrace;
-      }
-    }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
       pending.backupStatusCleared = true;
@@ -438,6 +445,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           !pending.biometricCleared
               ? await _safeSnapshotPendingBiometricHints(pending.deletingPath)
               : const <String, dynamic>{};
+      pending.carriedBiometricHintKeys.addAll(pendingBiometricHints.keys);
       try {
         await _deleteCache();
       } finally {
@@ -475,8 +483,15 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       }
       pending.web3CacheDeleted = true;
     }
-    if (biometricError != null) {
-      Error.throwWithStackTrace(biometricError, biometricStackTrace!);
+    if (!pending.biometricCleared) {
+      // Run biometric cleanup LAST so a cold-Android OS BiometricPrompt never
+      // blocks deleting contacts, labels, cache, swap DB, or Web3 data if the
+      // app is closed mid-prompt. The enrollment hint was carried across
+      // _deleteCache() so cold Android cleanup still observes it here and on
+      // any retry.
+      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
+      pending.biometricCleared = true;
+      await _safeClearCarriedBiometricHints(pending.carriedBiometricHintKeys);
     }
   }
 
@@ -541,10 +556,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
     await _stopHtlcSwapSync();
     await _closeHtlcSwapStorage();
-    if (!pending.biometricCleared) {
-      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
-      pending.biometricCleared = true;
-    }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
       pending.backupStatusCleared = true;
@@ -617,7 +628,17 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _clearSingleWalletFailedAttempts(pending.deletingPath);
       pending.failedAttemptsCleared = true;
     }
-    await _selectRemainingWallet(pending.remainingWallets.first.walletPath);
+    if (!pending.remainingWalletSelected) {
+      await _selectRemainingWallet(pending.remainingWallets.first.walletPath);
+      pending.remainingWalletSelected = true;
+    }
+    if (!pending.biometricCleared) {
+      // Run biometric cleanup LAST (using the captured deletingPath) so a
+      // cancelled Android BiometricPrompt never blocks local cleanup or
+      // selecting the surviving wallet on disk.
+      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
+      pending.biometricCleared = true;
+    }
   }
 
   Future<String?> _resolveResetTargetBaseAddress(String? walletPath) async {
@@ -912,6 +933,38 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     return hints;
   }
 
+  Future<void> _safeClearCarriedBiometricHints(Set<String> hintKeys) async {
+    if (hintKeys.isEmpty) {
+      return;
+    }
+    try {
+      final SharedPrefsService? prefs = sharedPrefsService;
+      if (prefs != null) {
+        try {
+          await prefs.checkIfBoxIsOpen();
+        } on Object {
+          // Allow in-memory test fakes that do not initialize Hive.
+        }
+        for (final String key in hintKeys) {
+          await prefs.put(key, null);
+        }
+      }
+      if (Hive.isBoxOpen(kSharedPrefsBox)) {
+        final Box<dynamic> prefsBox = Hive.box<dynamic>(kSharedPrefsBox);
+        for (final String key in hintKeys) {
+          await prefsBox.delete(key);
+        }
+      }
+    } on Object catch (error, stackTrace) {
+      Logger('SplashScreen').log(
+        Level.WARNING,
+        'Failed to clear carried biometric enrollment hints after reset',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
   Future<void> _restoreSurvivingWalletData(
     _SurvivingWalletResetSnapshot snapshot, {
     Map<String, dynamic> extraSharedPrefs = const <String, dynamic>{},
@@ -1058,6 +1111,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _deleteCacheBox(boxName);
     }
   }
+
+  static Future<void> _defaultTeardownWalletSession() =>
+      InitUtils.teardownWalletSession();
 
   static void _defaultSetWalletInitIncomplete() {
     InitUtils.invalidateWalletSessionGeneration();
@@ -1303,6 +1359,10 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
   static String? _defaultGetSelectedNode() =>
       sharedPrefsService?.get(kSelectedNodeKey) as String?;
 
+  static Future<void> _defaultReopenSharedPrefs() async {
+    await sharedPrefsService?.checkIfBoxIsOpen();
+  }
+
   static void _defaultExitApp() {
     unawaited(() async {
       await flushSyriusLogWriterForExit();
@@ -1358,6 +1418,7 @@ class _PendingFullWalletReset {
   bool biometricCleared = false;
   bool localWeb3StoreDeleted = false;
   bool web3CacheDeleted = false;
+  final Set<String> carriedBiometricHintKeys = <String>{};
 }
 
 class _PendingSingleWalletReset {
@@ -1380,4 +1441,5 @@ class _PendingSingleWalletReset {
   bool web3StoreDeleted = false;
   bool addressesDeleted = false;
   bool failedAttemptsCleared = false;
+  bool remainingWalletSelected = false;
 }

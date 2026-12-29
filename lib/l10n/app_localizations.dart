@@ -1612,11 +1612,23 @@ abstract class AppLocalizations {
   /// **'This option will delete the wallet cache and close the application'**
   String get deleteWalletCacheAndCloseApp;
 
+  /// No description provided for @deleteWalletCacheAndRestartApp.
+  ///
+  /// In en, this message translates to:
+  /// **'This option will delete the wallet cache and restart the application'**
+  String get deleteWalletCacheAndRestartApp;
+
   /// No description provided for @deletesEncryptedWalletFileFromComputer.
   ///
   /// In en, this message translates to:
   /// **'This deletes the encrypted wallet file from this computer. You will need the seed phrase or a Seed Vault to recover it.'**
   String get deletesEncryptedWalletFileFromComputer;
+
+  /// No description provided for @deletesEncryptedWalletFileFromDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'This deletes the encrypted wallet file from this device. You will need the seed phrase or a Seed Vault to recover it.'**
+  String get deletesEncryptedWalletFileFromDevice;
 
   /// No description provided for @deposit.
   ///
@@ -5758,6 +5770,12 @@ abstract class AppLocalizations {
   /// **'Tap to select a file'**
   String get tapToSelectFile;
 
+  /// No description provided for @tapToSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to skip'**
+  String get tapToSkip;
+
   /// No description provided for @textScaleChangeFailed.
   ///
   /// In en, this message translates to:
@@ -5811,6 +5829,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This computer'**
   String get thisComputer;
+
+  /// No description provided for @thisDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get thisDevice;
 
   /// Displays the word count of the newly generated wallet seed.
   ///
@@ -6106,6 +6130,12 @@ abstract class AppLocalizations {
   /// **'Type your seed, or drop a wallet file'**
   String get typeSeedOrDropWalletFile;
 
+  /// No description provided for @typeSeedOrSelectWalletFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Type your seed, or select a wallet file'**
+  String get typeSeedOrSelectWalletFile;
+
   /// No description provided for @typeSporkNameToConfirm.
   ///
   /// In en, this message translates to:
@@ -6153,6 +6183,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'UNDELEGATE'**
   String get undelegate;
+
+  /// No description provided for @undelegated.
+  ///
+  /// In en, this message translates to:
+  /// **'Undelegated'**
+  String get undelegated;
 
   /// No description provided for @unknownAddress.
   ///
@@ -6531,6 +6567,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This wallet is already on this computer ({walletName}).'**
   String walletAlreadyOnThisComputer(String walletName);
+
+  /// No description provided for @walletAlreadyOnThisDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'This wallet is already on this device ({walletName}).'**
+  String walletAlreadyOnThisDevice(String walletName);
 
   /// No description provided for @walletBackedUp.
   ///

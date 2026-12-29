@@ -856,6 +856,22 @@ void main() {
         WalletFile.validateWalletNameSyntax(fourByteEmoji * 51),
         WalletNameValidationError.invalidCharacters,
       );
+      // Names ending in .tmp (case-insensitive) are rejected so users cannot
+      // rename wallets to filenames skipped by atomic-write discovery, while
+      // ordinary extensions like .json remain valid.
+      expect(
+        WalletFile.validateWalletNameSyntax('Savings.tmp'),
+        WalletNameValidationError.invalidCharacters,
+      );
+      expect(
+        WalletFile.validateWalletNameSyntax('Savings.TMP'),
+        WalletNameValidationError.invalidCharacters,
+      );
+      expect(
+        WalletFile.validateWalletNameSyntax('Savings.tmp.bak'),
+        WalletNameValidationError.invalidCharacters,
+      );
+      expect(WalletFile.validateWalletNameSyntax('Savings.json'), isNull);
     });
 
     test('KeyStoreWalletFile.create writes atomically with valid metadata and '
