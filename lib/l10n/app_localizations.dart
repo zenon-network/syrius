@@ -1786,11 +1786,23 @@ abstract class AppLocalizations {
   /// **'Device'**
   String get device;
 
+  /// No description provided for @deviceAppearsRootedOrJailbroken.
+  ///
+  /// In en, this message translates to:
+  /// **'This device appears rooted or jailbroken. Other apps may access your wallet data.'**
+  String get deviceAppearsRootedOrJailbroken;
+
   /// No description provided for @deviceNotConnectedTryAgain.
   ///
   /// In en, this message translates to:
   /// **'Not connected, please connect the device and try again.'**
   String get deviceNotConnectedTryAgain;
+
+  /// No description provided for @deviceSecurityWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Device security warning'**
+  String get deviceSecurityWarning;
 
   /// No description provided for @disableMinting.
   ///

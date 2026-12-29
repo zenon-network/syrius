@@ -1,17 +1,19 @@
 # AGENTS
 
 ## Scope and stack
-- This repo is a single Flutter desktop wallet app (not a monorepo); main package config is `pubspec.yaml`.
-- Supported runtime targets here are desktop (`macos`, `windows`, `linux`); CI builds only these three.
-- Core startup/DI wiring lives in `lib/main.dart`.
+- This repo is a single unified Flutter desktop and mobile wallet app (not a monorepo); main package config is `pubspec.yaml`.
+- Supported runtime targets are desktop (`macos`, `windows`, `linux`) and mobile (`android`, `ios`); release builds target desktop in `syrius_builder.yml` and PR validation checks desktop tests plus Android/iOS builds and native library manifests in `pr-validation.yml`.
+- Core startup/DI wiring lives in `lib/main.dart`; mobile platform services live in `lib/platform/` and mobile views live in `lib/mobile/`.
 
 ## Canonical commands
 - Install deps: `flutter pub get`
-- Run locally: `flutter run -d <macos|windows|linux>`
+- Run locally: `flutter run -d <macos|windows|linux|android|ios>`
 - Build desktop artifact: `flutter build <macos|windows|linux> --release`
+- Build mobile artifacts: `flutter build apk --release` (requires `SYRIUS_ANDROID_KEYSTORE_*` env vars) / `flutter build ios --release --no-codesign`
 - Run tests: `flutter test --exclude-tags chain,bend` (use `./test/bend/run.sh` for Bend proofs, Lean `--verdict`, and Bend conformance suites)
 - Run one test file: `flutter test test/path/to/file_test.dart`
 - Static analysis: `flutter analyze`
+- Verify native library provenance manifests: `python3 .github/scripts/verify_libznn_manifest.py` and `python3 .github/scripts/verify_mobile_native_libs.py`
 
 ## Blockchain integration tests
 - Planned blockchain integration tests are widget-driven tests that run against a Dockerized devnet node and verify on-chain effects of wallet actions, starting with sending ZNN from the Send UI.
@@ -33,8 +35,8 @@
 - If a matching existing key does not follow these naming rules, rename it in `lib/l10n/app_en.arb`, update all of its usages, and then reuse the corrected key instead of preserving the noncompliant name.
 
 ## Repo-specific gotchas
-- `pubspec.yaml` pins `znn_sdk_dart` to tag `v1.1.0` on `zenon-network/znn_sdk_dart` (with a matching `dependency_overrides` entry to override `znn_ledger_dart` `v1.0.0`'s transitive `v1.0.0` pin). Avoid changing this ref without intent.
-- Embedded node native libs are committed under `lib/embedded_node/blobs/` and loaded dynamically by `lib/embedded_node/embedded_node.dart`; do not delete/move these files.
+- `pubspec.yaml` pins `znn_sdk_dart` to tag `v1.2.0` on `zenon-network/znn_sdk_dart` (with a matching `dependency_overrides` entry to override `znn_ledger_dart` `v1.0.0`'s transitive `v1.0.0` pin). Avoid changing this ref without intent.
+- Embedded node native libs are committed under `lib/embedded_node/blobs/` and loaded dynamically by `lib/embedded_node/embedded_node.dart`; mobile native FFI libs (`libpow_links` / `libargon2_ffi`) live under `android/app/src/main/jniLibs/` (16 KB ELF aligned) and `ios/LocalPods/zenon_native_libs/` with provenance manifests verified by `.github/scripts/verify_mobile_native_libs.py`. Do not delete or move these files without updating their manifests.
 - `assets/community-nodes.json` in git is the source of truth for default community nodes and is validated in CI by `.github/scripts/verify_community_nodes.py` (`wss://`, valid host, explicit port).
 - On Linux with Ledger/HID usage, udev rules from `udev/` are required (`udev/README.md`).
 - Currently, the repo is going through a rearchitecture phase: from an MVVM architecture, using stacked, to a classical BLoC feature-based architecture.

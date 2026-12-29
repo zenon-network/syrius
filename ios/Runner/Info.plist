@@ -54,6 +54,8 @@
 	<string>Syrius uses the camera to scan Zenon addresses and WalletConnect QR codes.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Syrius uses Face ID to securely unlock your wallet.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Syrius accesses your photo library when you select a wallet backup file or QR code image.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -84,13 +86,6 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>

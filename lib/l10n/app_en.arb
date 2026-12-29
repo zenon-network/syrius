@@ -726,7 +726,9 @@
   },
   "details": "Details",
   "device": "Device",
+  "deviceAppearsRootedOrJailbroken": "This device appears rooted or jailbroken. Other apps may access your wallet data.",
   "deviceNotConnectedTryAgain": "Not connected, please connect the device and try again.",
+  "deviceSecurityWarning": "Device security warning",
   "disableMinting": "Disable minting",
   "disableMintingForSymbolPermanent": "Disabling minting for {symbol} is permanent and cannot be undone. Once disabled, minting cannot be re-enabled on-chain.",
   "@disableMintingForSymbolPermanent": {

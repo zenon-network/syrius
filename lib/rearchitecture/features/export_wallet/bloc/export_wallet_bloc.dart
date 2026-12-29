@@ -194,6 +194,7 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
     final Directory exportDir = Directory(
       path.join(tempRoot.path, 'syrius_export'),
     );
+    cleanupStaleTempExports(exportDir: exportDir, now: _now());
     if (!exportDir.existsSync()) {
       exportDir.createSync(recursive: true);
     }
@@ -259,6 +260,42 @@ class ExportWalletBloc extends Bloc<ExportWalletEvent, ExportWalletState> {
         .toRadixString(16)
         .padLeft(8, '0');
     return '$baseName-$timestampMicros-$counter-$randomHex$extension';
+  }
+
+  /// Best-effort sweep removing orphaned temporary seed vault files left in
+  /// [exportDir] (for example, if the OS terminated the app mid-share).
+  static int cleanupStaleTempExports({
+    required Directory exportDir,
+    DateTime? now,
+    Duration maxAge = const Duration(hours: 1),
+  }) {
+    if (!exportDir.existsSync()) {
+      return 0;
+    }
+    final DateTime reference = now ?? DateTime.now();
+    int removed = 0;
+    try {
+      for (final FileSystemEntity entity in exportDir.listSync()) {
+        if (entity is! File) {
+          continue;
+        }
+        try {
+          final DateTime modified = entity.lastModifiedSync();
+          if (reference.difference(modified) >= maxAge) {
+            entity.deleteSync();
+            removed++;
+          }
+        } on Object {
+          // Ignore races/permission issues on individual stale entries.
+        }
+      }
+      if (exportDir.listSync().isEmpty) {
+        exportDir.deleteSync();
+      }
+    } on Object {
+      // Best-effort cleanup only.
+    }
+    return removed;
   }
 
   static void _cleanupTempFile(File tempFile, {required Directory exportDir}) {

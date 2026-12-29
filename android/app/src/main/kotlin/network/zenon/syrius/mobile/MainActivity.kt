@@ -13,6 +13,7 @@ import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.security.MessageDigest
 
 class MainActivity : FlutterFragmentActivity() {
@@ -87,6 +88,9 @@ class MainActivity : FlutterFragmentActivity() {
                     // Handled declaratively via android:allowBackup="false" and
                     // android:dataExtractionRules on Android.
                     result.success(null)
+                }
+                "isDeviceCompromised" -> {
+                    result.success(isDeviceRooted())
                 }
                 else -> result.notImplemented()
             }
@@ -188,5 +192,32 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun sha256(input: String): ByteArray {
         return MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun isDeviceRooted(): Boolean {
+        val tags = Build.TAGS
+        if (tags != null && tags.contains("test-keys")) {
+            return true
+        }
+        val rootPaths = arrayOf(
+            "/system/app/Superuser.apk",
+            "/sbin/su",
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/data/local/xbin/su",
+            "/data/local/bin/su",
+            "/system/sd/xbin/su",
+            "/system/bin/failsafe/su",
+            "/data/local/su",
+            "/su/bin/su",
+            "/sbin/.magisk",
+        )
+        return rootPaths.any { path ->
+            try {
+                File(path).exists()
+            } catch (_: SecurityException) {
+                false
+            }
+        }
     }
 }

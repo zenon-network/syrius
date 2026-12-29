@@ -1045,8 +1045,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get device => 'Device';
 
   @override
+  String get deviceAppearsRootedOrJailbroken =>
+      'This device appears rooted or jailbroken. Other apps may access your wallet data.';
+
+  @override
   String get deviceNotConnectedTryAgain =>
       'Not connected, please connect the device and try again.';
+
+  @override
+  String get deviceSecurityWarning => 'Device security warning';
 
   @override
   String get disableMinting => 'Disable minting';

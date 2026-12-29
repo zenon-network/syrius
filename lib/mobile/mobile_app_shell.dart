@@ -38,6 +38,7 @@ class MobileAppShell extends StatefulWidget {
     this.initialTabIndex = 0,
     this.mobileAuthService,
     this.mobilePrivacyScreenService,
+    this.deviceIntegrityService,
     this.walletBackupStatusCubit,
     this.backupSecurityHooks,
     this.confirmSeedBuilder,
@@ -74,6 +75,9 @@ class MobileAppShell extends StatefulWidget {
 
   /// Optional privacy screen service override for widget testing.
   final MobilePrivacyScreenService? mobilePrivacyScreenService;
+
+  /// Optional device integrity service override for widget testing.
+  final MobileDeviceIntegrityService? deviceIntegrityService;
 
   /// Optional wallet backup status cubit override for widget testing.
   final WalletBackupStatusCubit? walletBackupStatusCubit;
@@ -120,6 +124,10 @@ class _MobileAppShellState extends State<MobileAppShell>
   String? _lastUncollectedRewardsKey;
   int _lastReadNotificationRevision = 0;
   bool _notificationsSheetOpen = false;
+  bool _isDeviceCompromised = false;
+  bool _compromisedBannerDismissed = false;
+  late MobileDeviceIntegrityService _deviceIntegrityService =
+      widget.deviceIntegrityService ?? MobileDeviceIntegrityService();
   late MobilePrivacyScreenService _privacyScreenService =
       widget.mobilePrivacyScreenService ?? resolveMobilePrivacyScreenService();
 
@@ -140,6 +148,15 @@ class _MobileAppShellState extends State<MobileAppShell>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _onIncomingWalletConnectUri();
     });
+    unawaited(_checkDeviceIntegrity());
+  }
+
+  Future<void> _checkDeviceIntegrity() async {
+    final bool compromised = await _deviceIntegrityService
+        .isDeviceCompromised();
+    if (mounted && compromised != _isDeviceCompromised) {
+      setState(() => _isDeviceCompromised = compromised);
+    }
   }
 
   @override
@@ -160,6 +177,11 @@ class _MobileAppShellState extends State<MobileAppShell>
       _privacyScreenService =
           widget.mobilePrivacyScreenService ??
           resolveMobilePrivacyScreenService();
+    }
+    if (oldWidget.deviceIntegrityService != widget.deviceIntegrityService) {
+      _deviceIntegrityService =
+          widget.deviceIntegrityService ?? MobileDeviceIntegrityService();
+      unawaited(_checkDeviceIntegrity());
     }
     if (oldWidget.walletBackupStatusCubit != widget.walletBackupStatusCubit) {
       if (widget.walletBackupStatusCubit == null &&
@@ -569,6 +591,8 @@ class _MobileAppShellState extends State<MobileAppShell>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               _buildTopBar(context, tokens),
+              if (_isDeviceCompromised && !_compromisedBannerDismissed)
+                _buildCompromisedDeviceBanner(context, tokens),
               _buildPowBanner(context, tokens),
               Expanded(
                 child: MobileNotificationOverlay(
@@ -645,6 +669,72 @@ class _MobileAppShellState extends State<MobileAppShell>
           ),
         ),
         bottomNavigationBar: _buildBottomNavBar(context, tokens),
+      ),
+    );
+  }
+
+  Widget _buildCompromisedDeviceBanner(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return Container(
+      key: const Key('mobile_compromised_device_banner'),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: tokens.warningSurface,
+        border: Border(bottom: BorderSide(color: tokens.warningBorder)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.gpp_maybe_outlined,
+              size: 16,
+              color: tokens.warning,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  context.l10n.deviceSecurityWarning,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.warning,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  context.l10n.deviceAppearsRootedOrJailbroken,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const Key('mobile_compromised_device_dismiss_button'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            color: tokens.textSecondary,
+            tooltip: context.l10n.dismiss,
+            onPressed: () =>
+                setState(() => _compromisedBannerDismissed = true),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
       ),
     );
   }

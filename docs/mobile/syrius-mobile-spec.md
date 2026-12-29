@@ -329,8 +329,15 @@ Every desktop-coupled call site found in our codebase audit:
 - **Exit Gate:** Widget tests at mobile phone viewports (`390×844`, `412×915`) with zero overflow errors.
 
 ### Milestone 4 — Mobile CI/CD, Beta Distribution & Store Release
-- GitHub Actions workflows for Android (signed AAB + APKs + `SHA256CHECKSUMS.txt`) and iOS (signed IPA → TestFlight).
-- Real-device QA on physical Android (arm64, Android 14–16 including 16 KB page-size device) and physical iPhone.
+- PR validation in `.github/workflows/pr-validation.yml` verifies mobile native library manifests (`.github/scripts/verify_mobile_native_libs.py` — SHA-256, Mach-O headers, and Android 16 KB ELF `PT_LOAD` alignment) and builds both Android release APKs (R8 minification + resource shrinking) and iOS `--no-codesign` release bundles.
+- Store compliance & branding readiness:
+  - Official Syrius launcher icons (opaque RGB AppIcon set on iOS, adaptive + legacy icons on Android) and dark `#111111` launch screens on both platforms.
+  - `ios/Runner/PrivacyInfo.xcprivacy` (Required Reason API declarations wired into `Runner.xcodeproj`), `NSPhotoLibraryUsageDescription` / `NSCameraUsageDescription` / `NSFaceIDUsageDescription` / `ITSAppUsesNonExemptEncryption = false`, and `TARGETED_DEVICE_FAMILY = 1` matching the iPhone-only vendored frameworks.
+  - Android R8/ProGuard hardening (`android/app/proguard-rules.pro`), strict release signing enforcement via `SYRIUS_ANDROID_KEYSTORE_*` environment variables, and stale temp seed-vault export sweep (`ExportWalletBloc.cleanupStaleTempExports`).
+  - Spec §3.4 non-blocking root/jailbreak warning banner via `MobileDeviceIntegrityService` (`isDeviceCompromised` on `network.zenon.syrius.mobile/platform`).
+- Remaining release ops & v1.1 scope:
+  - Configure App Store Connect signing (`DEVELOPMENT_TEAM` / provisioning profiles) and Google Play Console signing secrets for tagged mobile store uploads, plus real-device QA on physical Android (API 35+ 16 KB page-size device) and physical iPhone.
+  - Deferred v1.1 desktop features: dedicated Tokens management tab (issue/mint/burn), Pillar operator management (spawn/update/disassemble), Sentinels, Accelerator-Z, P2P HTLC Swaps, Zap messaging, Sign/Verify message utility, and Sporks.
 
 ---
 
