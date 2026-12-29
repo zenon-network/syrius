@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
@@ -37,8 +39,118 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   static const double _loadMoreScrollThresholdPx = 160;
   _MobileActivityFilter _filter = _MobileActivityFilter.all;
   bool _allAddresses = false;
+  ShellNavigationController? _shellNavigation;
+  final Set<String> _receivingHashes = <String>{};
   List<AccountBlock>? _lastRequestedLatestData;
   List<AccountBlock>? _lastRequestedPendingData;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    ShellNavigationController? nav;
+    try {
+      nav = Provider.of<ShellNavigationController>(context, listen: false);
+    } on Object {
+      nav = null;
+    }
+    if (!identical(nav, _shellNavigation)) {
+      _shellNavigation?.dashboardAllAddressesFilter.removeListener(
+        _onShellAllAddressesChanged,
+      );
+      _shellNavigation = nav;
+      _shellNavigation?.dashboardAllAddressesFilter.addListener(
+        _onShellAllAddressesChanged,
+      );
+      if (nav != null &&
+          _allAddresses != nav.dashboardAllAddressesFilter.value) {
+        _allAddresses = nav.dashboardAllAddressesFilter.value;
+        _lastRequestedLatestData = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) {
+            return;
+          }
+          try {
+            context.read<LatestTransactionsBloc>().add(
+              InfiniteListRefreshRequested(address: _latestQueryAddress()),
+            );
+          } on Object {
+            // Optional in isolated widget tests without LatestTransactionsBloc.
+          }
+        });
+      }
+    }
+  }
+
+  void _onShellAllAddressesChanged() {
+    final bool next =
+        _shellNavigation?.dashboardAllAddressesFilter.value ?? false;
+    if (mounted && next != _allAddresses) {
+      setState(() {
+        _allAddresses = next;
+        _lastRequestedLatestData = null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _shellNavigation?.dashboardAllAddressesFilter.removeListener(
+      _onShellAllAddressesChanged,
+    );
+    super.dispose();
+  }
+
+  bool _isReceiveWorkerBusy() {
+    if (_receivingHashes.isNotEmpty) {
+      return true;
+    }
+    if (!sl.isRegistered<AutoReceiveTxWorker>()) {
+      return false;
+    }
+    try {
+      return sl<AutoReceiveTxWorker>().running;
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<void> _receivePendingBlock(Hash hash) async {
+    final String hashKey = hash.toString();
+    if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
+      return;
+    }
+    final String receiveLabel = context.l10n.receive;
+    setState(() => _receivingHashes.add(hashKey));
+    try {
+      await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
+      if (!mounted) {
+        return;
+      }
+      final String? selected = kSelectedAddress;
+      if (selected != null && selected.isNotEmpty) {
+        context.read<PendingTransactionsBloc>().add(
+          InfiniteListRefreshRequested(address: Address.parse(selected)),
+        );
+      }
+      context.read<LatestTransactionsBloc>().add(
+        InfiniteListRefreshRequested(address: _latestQueryAddress()),
+      );
+      final List<String> allAddresses = kDefaultAddressList
+          .whereType<String>()
+          .toList(growable: false);
+      if (allAddresses.isNotEmpty && sl.isRegistered<MultipleBalanceBloc>()) {
+        sl<MultipleBalanceBloc>().add(
+          MultipleBalanceFetch(addresses: allAddresses),
+        );
+      }
+    } on Object catch (error) {
+      unawaited(NotificationUtils.sendNotificationError(error, receiveLabel));
+    } finally {
+      if (mounted) {
+        setState(() => _receivingHashes.remove(hashKey));
+      }
+    }
+  }
 
   Address? _latestQueryAddress() {
     if (_allAddresses) {
@@ -189,10 +301,15 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
   }
 
   void _toggleAddressScope(BuildContext context) {
+    final bool next = !_allAddresses;
     setState(() {
-      _allAddresses = !_allAddresses;
+      _allAddresses = next;
       _lastRequestedLatestData = null;
     });
+    if (_shellNavigation != null &&
+        _shellNavigation!.dashboardAllAddressesFilter.value != next) {
+      _shellNavigation!.dashboardAllAddressesFilter.value = next;
+    }
     context.read<LatestTransactionsBloc>().add(
       InfiniteListRefreshRequested(address: _latestQueryAddress()),
     );
@@ -297,6 +414,41 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
                 ),
                 const SizedBox(height: 10),
                 _buildDetailRow(tokens, label: context.l10n.hash, value: hash),
+                if (isPending &&
+                    sl.isRegistered<AutoReceiveTxWorker>()) ...<Widget>[
+                  const SizedBox(height: 16),
+                  BlocBuilder<AutoReceiveTxWorker, AutoReceiveTxState>(
+                    bloc: sl<AutoReceiveTxWorker>(),
+                    builder:
+                        (
+                          BuildContext buttonContext,
+                          AutoReceiveTxState workerState,
+                        ) {
+                          final bool isWorkerBusy =
+                              workerState.isRunning || _isReceiveWorkerBusy();
+                          return SyriusGradientButton(
+                            key: const Key(
+                              'mobile_activity_detail_receive_button',
+                            ),
+                            label: _receivingHashes.contains(hash)
+                                ? buttonContext.l10n.receiving
+                                : buttonContext.l10n.receive,
+                            icon: Icons.arrow_downward_rounded,
+                            height: 42,
+                            expanded: true,
+                            isLoading: _receivingHashes.contains(hash),
+                            onPressed: isWorkerBusy
+                                ? null
+                                : () {
+                                    Navigator.of(sheetContext).pop();
+                                    unawaited(
+                                      _receivePendingBlock(txBlock.hash),
+                                    );
+                                  },
+                          );
+                        },
+                  ),
+                ],
                 const SizedBox(height: 18),
                 Row(
                   children: <Widget>[
@@ -729,19 +881,69 @@ class _MobileActivityTabState extends State<MobileActivityTab> {
               ),
             ),
             const SizedBox(width: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 150),
-              child: Text(
-                amountText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.right,
-                style: tokens.monoStyle(
-                  fontWeight: FontWeight.w600,
-                  color: isReceive ? tokens.znnGreen : tokens.textPrimary,
+            if (isPending && sl.isRegistered<AutoReceiveTxWorker>())
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 140),
+                    child: Text(
+                      amountText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: tokens.monoStyle(
+                        fontWeight: FontWeight.w600,
+                        color: tokens.znnGreen,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  BlocBuilder<AutoReceiveTxWorker, AutoReceiveTxState>(
+                    bloc: sl<AutoReceiveTxWorker>(),
+                    builder:
+                        (
+                          BuildContext buttonContext,
+                          AutoReceiveTxState workerState,
+                        ) {
+                          final bool isWorkerBusy =
+                              workerState.isRunning || _isReceiveWorkerBusy();
+                          final bool isReceivingThis = _receivingHashes
+                              .contains(txBlock.hash.toString());
+                          return SyriusPillButton(
+                            key: Key(
+                              'mobile_activity_receive_pending_${txBlock.hash}',
+                            ),
+                            label: isReceivingThis
+                                ? buttonContext.l10n.receiving
+                                : buttonContext.l10n.receive,
+                            compact: true,
+                            isLoading: isReceivingThis,
+                            onPressed: isWorkerBusy
+                                ? null
+                                : () => unawaited(
+                                    _receivePendingBlock(txBlock.hash),
+                                  ),
+                          );
+                        },
+                  ),
+                ],
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: Text(
+                  amountText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: tokens.monoStyle(
+                    fontWeight: FontWeight.w600,
+                    color: isReceive ? tokens.znnGreen : tokens.textPrimary,
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),

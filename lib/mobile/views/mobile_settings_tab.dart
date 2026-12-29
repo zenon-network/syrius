@@ -687,7 +687,11 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
             icon: Icons.language_rounded,
             title: context.l10n.nodeManagement,
             subtitle: _activeNetwork.rpcUrl.isNotEmpty
-                ? _activeNetwork.rpcUrl
+                ? (_activeNetwork.rpcUrl.contains('://')
+                      ? InputValidators.redactNodeUrlForDisplay(
+                          _activeNetwork.rpcUrl,
+                        )
+                      : _activeNetwork.rpcUrl)
                 : _activeNetwork.name,
             onTap: () => unawaited(_openNodeManagement(context)),
           ),

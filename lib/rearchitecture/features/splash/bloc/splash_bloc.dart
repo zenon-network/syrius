@@ -412,15 +412,39 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       await _deleteKeyStoreBox();
       pending.keyStoreBoxDeleted = true;
     }
+    Object? biometricError;
+    StackTrace? biometricStackTrace;
+    if (!pending.biometricCleared) {
+      // Clear biometric credentials BEFORE deleting the shared-prefs cache box
+      // so cold Android KeyStore cleanup still observes the persisted
+      // enrollment hint. If biometric cleanup throws, preserve the pending
+      // enrollment hint across cache deletion and continue independent cleanup
+      // (HTLC sync stop, cache deletion, HTLC/Web3 cleanup) before rethrowing
+      // so a retry can finish biometric erasure.
+      try {
+        await _clearBiometricCredentialForWalletPath(pending.deletingPath);
+        pending.biometricCleared = true;
+      } on Object catch (error, stackTrace) {
+        biometricError = error;
+        biometricStackTrace = stackTrace;
+      }
+    }
     if (!pending.backupStatusCleared) {
       await _safeClearWalletBackupStatus(walletPath: pending.deletingPath);
       pending.backupStatusCleared = true;
     }
     if (!pending.cacheDeleted) {
+      final Map<String, dynamic> pendingBiometricHints =
+          !pending.biometricCleared
+              ? await _safeSnapshotPendingBiometricHints(pending.deletingPath)
+              : const <String, dynamic>{};
       try {
         await _deleteCache();
       } finally {
-        await _restoreSurvivingWalletData(pending.survivingSnapshot);
+        await _restoreSurvivingWalletData(
+          pending.survivingSnapshot,
+          extraSharedPrefs: pendingBiometricHints,
+        );
       }
       pending.cacheDeleted = true;
     }
@@ -432,10 +456,6 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         allowPurgeOrphanedPerWalletDatabases: allowPurgeOrphaned,
       );
       pending.htlcDataDeleted = true;
-    }
-    if (!pending.biometricCleared) {
-      await _clearBiometricCredentialForWalletPath(pending.deletingPath);
-      pending.biometricCleared = true;
     }
     if (!pending.web3CacheDeleted) {
       final bool allowPurgeOrphaned =
@@ -454,6 +474,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         );
       }
       pending.web3CacheDeleted = true;
+    }
+    if (biometricError != null) {
+      Error.throwWithStackTrace(biometricError, biometricStackTrace!);
     }
   }
 
@@ -650,7 +673,8 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
         key.startsWith(kUnlockUnfinishedAttemptStorageKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletAddressesKeyPrefix) ||
         key.startsWith(ZenonAddressUtils.walletDefaultAddressKeyPrefix) ||
-        key.startsWith(ZenonAddressUtils.walletAddressLabelsKeyPrefix);
+        key.startsWith(ZenonAddressUtils.walletAddressLabelsKeyPrefix) ||
+        DefaultMobileAuthService.isPerWalletBiometricEnrollmentHintKey(key);
   }
 
   static Iterable<String> _decodeStoredAddressList(dynamic raw) {
@@ -715,12 +739,15 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
       }
       if (prefsBox != null) {
         final Set<String> excludedKeys = <String>{
-          // Exclude the deleted target wallet's backup status and failed
-          // attempts counter: _deleteCache() only runs AFTER the target
-          // keystore file has already been deleted.
+          // Exclude the deleted target wallet's backup status, failed
+          // attempts counter, and biometric enrollment hint: _deleteCache()
+          // only runs AFTER the target keystore file has already been deleted.
           ?deletingBackupKey,
           ?unlockFailedAttemptsStorageKey(deletingWalletPath),
           ?unlockUnfinishedAttemptStorageKey(deletingWalletPath),
+          DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+            deletingWalletPath,
+          ),
           if (normalizedDeletedBase != null &&
               normalizedDeletedBase.isNotEmpty) ...<String>[
             ZenonAddressUtils.walletAddressesStorageKey(normalizedDeletedBase),
@@ -763,6 +790,12 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
           }
           final dynamic value = prefsBox.get(rawKey);
           if (value != null) {
+            if (DefaultMobileAuthService.isPerWalletBiometricEnrollmentHintKey(
+                  rawKey,
+                ) &&
+                value != true) {
+              continue;
+            }
             survivingPrefs[rawKey] = value;
             if (rawKey != deletingBackupKey) {
               hasOtherSurvivingWalletKeys = true;
@@ -834,19 +867,69 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     );
   }
 
-  Future<void> _restoreSurvivingWalletData(
-    _SurvivingWalletResetSnapshot snapshot,
+  Future<Map<String, dynamic>> _safeSnapshotPendingBiometricHints(
+    String? deletingWalletPath,
   ) async {
-    if (snapshot.isEmpty) {
-      return;
+    final Map<String, dynamic> hints = <String, dynamic>{};
+    final Set<String> candidateKeys = <String>{
+      DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(
+        deletingWalletPath,
+      ),
+      DefaultMobileAuthService.biometricEnrollmentHintKeyForWallet(''),
+    };
+    final SharedPrefsService? prefs = sharedPrefsService;
+    if (prefs != null) {
+      for (final String key in candidateKeys) {
+        try {
+          if (prefs.get(key) == true) {
+            hints[key] = true;
+          }
+        } on Object {
+          // Fall back to Hive inspection below if prefs box is not ready.
+        }
+      }
+    }
+    if (hints.length == candidateKeys.length) {
+      return hints;
     }
     try {
-      if (snapshot.sharedPrefs.isNotEmpty) {
+      Box<dynamic>? prefsBox;
+      if (Hive.isBoxOpen(kSharedPrefsBox)) {
+        prefsBox = Hive.box<dynamic>(kSharedPrefsBox);
+      } else if (await Hive.boxExists(kSharedPrefsBox)) {
+        prefsBox = await Hive.openBox<dynamic>(kSharedPrefsBox);
+      }
+      if (prefsBox != null) {
+        for (final String key in candidateKeys) {
+          if (prefsBox.get(key) == true) {
+            hints[key] = true;
+          }
+        }
+      }
+    } on Object {
+      // Ignore if Hive is not initialized (e.g., unit tests with mocks).
+    }
+    return hints;
+  }
+
+  Future<void> _restoreSurvivingWalletData(
+    _SurvivingWalletResetSnapshot snapshot, {
+    Map<String, dynamic> extraSharedPrefs = const <String, dynamic>{},
+  }) async {
+    if (snapshot.isEmpty && extraSharedPrefs.isEmpty) {
+      return;
+    }
+    final Map<String, dynamic> prefsToRestore = <String, dynamic>{
+      ...snapshot.sharedPrefs,
+      ...extraSharedPrefs,
+    };
+    try {
+      if (prefsToRestore.isNotEmpty) {
         final SharedPrefsService? prefs = sharedPrefsService;
         if (prefs != null) {
           await prefs.checkIfBoxIsOpen();
           for (final MapEntry<String, dynamic> entry
-              in snapshot.sharedPrefs.entries) {
+              in prefsToRestore.entries) {
             await prefs.put(entry.key, entry.value);
           }
         } else {
@@ -854,7 +937,7 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
               ? Hive.box<dynamic>(kSharedPrefsBox)
               : await Hive.openBox<dynamic>(kSharedPrefsBox);
           for (final MapEntry<String, dynamic> entry
-              in snapshot.sharedPrefs.entries) {
+              in prefsToRestore.entries) {
             await prefsBox.put(entry.key, entry.value);
           }
         }
@@ -1004,6 +1087,9 @@ class SplashBloc extends Bloc<SplashEvent, SplashState> {
     }
     if (sl.isRegistered<MultipleBalanceBloc>()) {
       resets.add(sl<MultipleBalanceBloc>().resetForWalletReset());
+    }
+    if (sl.isRegistered<PlasmaStatsBloc>()) {
+      resets.add(sl<PlasmaStatsBloc>().resetForWalletReset());
     }
     await Future.wait(resets);
   }

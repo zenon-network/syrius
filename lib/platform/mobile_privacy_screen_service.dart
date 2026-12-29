@@ -61,6 +61,7 @@ class MobilePrivacyScreenService {
     false,
   );
   int _resumeHoldCount = 0;
+  final Set<Object> _secureCaptureOwners = <Object>{};
 
   PlatformCapabilities get _caps => _capabilities ?? platformCapabilities;
 
@@ -156,6 +157,39 @@ class MobilePrivacyScreenService {
       await prefs.put(kMobilePrivacyScreenEnabledKey, enabled);
     }
     return true;
+  }
+
+  /// Acquires native secure capture protection on behalf of [owner].
+  ///
+  /// Tracks active owners so a late or stale disable from a disposed screen
+  /// cannot clear protection held by a replacement screen.
+  Future<bool> acquireSecureCaptureProtection(Object owner) async {
+    _secureCaptureOwners.add(owner);
+    final bool protected = await setSecureCaptureProtection(enabled: true);
+    if (!protected) {
+      _secureCaptureOwners.remove(owner);
+      if (_secureCaptureOwners.isEmpty) {
+        unawaited(setSecureCaptureProtection(enabled: false));
+      }
+      return false;
+    }
+    if (!_secureCaptureOwners.contains(owner)) {
+      if (_secureCaptureOwners.isEmpty) {
+        unawaited(setSecureCaptureProtection(enabled: false));
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /// Releases [owner]'s hold on native secure capture protection, disabling
+  /// the native flag only once no other owner remains active.
+  Future<bool> releaseSecureCaptureProtection(Object owner) async {
+    final bool removed = _secureCaptureOwners.remove(owner);
+    if (!removed || _secureCaptureOwners.isNotEmpty) {
+      return true;
+    }
+    return await setSecureCaptureProtection(enabled: false);
   }
 
   /// Enables or disables native capture protection while sensitive screens

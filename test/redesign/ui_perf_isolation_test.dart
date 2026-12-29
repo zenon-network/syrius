@@ -10,6 +10,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart' as app;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -559,6 +560,138 @@ void main() {
           unawaited(lockBloc.close());
           await harness.dispose();
           await tester.pump(const Duration(milliseconds: 500));
+        }
+      },
+    );
+
+    testWidgets(
+      'mobile background-resume auto-lock fails closed and releases privacy '
+      'curtain when HTLC swap check throws or times out',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        for (final bool hangForever in <bool>[false, true]) {
+          final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
+            fixtures: fixtures,
+            syntheticLatency: Duration.zero,
+            useZeroUnreceived: true,
+          );
+
+          final PlatformCapabilities? prevCaps =
+              app.sl.isRegistered<PlatformCapabilities>()
+              ? app.sl<PlatformCapabilities>()
+              : null;
+          final MobilePrivacyScreenService? prevPrivacy =
+              app.sl.isRegistered<MobilePrivacyScreenService>()
+              ? app.sl<MobilePrivacyScreenService>()
+              : null;
+          const PlatformCapabilities mobileCaps =
+              RuntimePlatformCapabilities.ios();
+          final MobilePrivacyScreenService privacyService =
+              MobilePrivacyScreenService(
+                capabilities: mobileCaps,
+                applyNativeFlag: ({required bool enabled}) async {},
+              );
+          if (app.sl.isRegistered<PlatformCapabilities>()) {
+            await app.sl.unregister<PlatformCapabilities>();
+          }
+          app.sl.registerSingleton<PlatformCapabilities>(mobileCaps);
+          if (app.sl.isRegistered<MobilePrivacyScreenService>()) {
+            await app.sl.unregister<MobilePrivacyScreenService>();
+          }
+          app.sl.registerSingleton<MobilePrivacyScreenService>(privacyService);
+
+          final _MockHtlcSwapSyncService mockHtlc = _MockHtlcSwapSyncService();
+          final Completer<bool> neverCompletes = Completer<bool>();
+          when(mockHtlc.hasActiveIncomingSwaps).thenAnswer(
+            (_) => hangForever
+                ? neverCompletes.future
+                : Future<bool>.error(StateError('db closed on resume')),
+          );
+          await tester.runAsync(() async {
+            if (harness.htlcSwapSyncService.isRunning) {
+              await harness.htlcSwapSyncService.stop();
+            }
+          });
+          if (app.sl.isRegistered<HtlcSwapSyncService>()) {
+            await app.sl.unregister<HtlcSwapSyncService>();
+          }
+          app.sl.registerSingleton<HtlcSwapSyncService>(mockHtlc);
+
+          final LockBloc lockBloc = LockBloc();
+          final int? prevAutoLockMinutes = kAutoLockWalletMinutes;
+          kAutoLockWalletMinutes = 2;
+          DateTime fakeNow = DateTime(2026, 12, 27, 12);
+
+          try {
+            await tester.pumpWidget(
+              harness.buildShellApp(
+                home: MainAppContainer(
+                  htlcCheckTimeout: const Duration(milliseconds: 50),
+                  mobileResumeNow: () => fakeNow,
+                ),
+                lockBloc: lockBloc,
+              ),
+            );
+            await harness.pumpUntilRpcSettled(
+              tester,
+              step: const Duration(milliseconds: 50),
+              maxSteps: 10,
+            );
+
+            expect(kCurrentPage, isNot(Tabs.lock));
+
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+            await tester.pump();
+            expect(privacyService.isResumeEvaluationPending, isTrue);
+
+            fakeNow = fakeNow.add(const Duration(minutes: 5));
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 100));
+            await tester.pump();
+
+            expect(
+              kCurrentPage,
+              Tabs.lock,
+              reason: hangForever
+                  ? 'Must fail closed to lock when resume HTLC check hangs'
+                  : 'Must fail closed to lock when resume HTLC check throws',
+            );
+            expect(
+              privacyService.isResumeEvaluationPending,
+              isFalse,
+              reason: 'Privacy curtain hold must never stay stuck after resume',
+            );
+          } finally {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            kAutoLockWalletMinutes = prevAutoLockMinutes;
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump(const Duration(milliseconds: 500));
+            unawaited(lockBloc.close());
+            await harness.dispose();
+            if (app.sl.isRegistered<PlatformCapabilities>()) {
+              await app.sl.unregister<PlatformCapabilities>();
+            }
+            if (prevCaps != null) {
+              app.sl.registerSingleton<PlatformCapabilities>(prevCaps);
+            }
+            if (app.sl.isRegistered<MobilePrivacyScreenService>()) {
+              await app.sl.unregister<MobilePrivacyScreenService>();
+            }
+            if (prevPrivacy != null) {
+              app.sl.registerSingleton<MobilePrivacyScreenService>(prevPrivacy);
+            }
+            await tester.pump(const Duration(milliseconds: 500));
+          }
         }
       },
     );

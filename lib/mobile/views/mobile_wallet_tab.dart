@@ -449,7 +449,11 @@ class MobileWalletTab extends StatelessWidget {
             const SizedBox(height: 12),
             _buildTokensCard(context, tokens, uiPrefs, selected),
             const SizedBox(height: 12),
-            _buildPendingCard(context, tokens, uiPrefs),
+            _MobilePendingCard(
+              selectedAddress: selected,
+              hideBalances: uiPrefs.hideBalances,
+              formatBalance: _formatBalance,
+            ),
           ],
         ),
       );
@@ -857,16 +861,13 @@ class MobileWalletTab extends StatelessWidget {
             final List<PlasmaInfoWrapper> entries =
                 state.data ?? const <PlasmaInfoWrapper>[];
             PlasmaInfoWrapper? match;
-            for (final PlasmaInfoWrapper item in entries) {
-              if (item.address == selectedAddress) {
-                match = item;
-                break;
+            if (selectedAddress.isNotEmpty) {
+              for (final PlasmaInfoWrapper item in entries) {
+                if (item.address == selectedAddress) {
+                  match = item;
+                  break;
+                }
               }
-            }
-            if (match == null &&
-                selectedAddress.isEmpty &&
-                entries.isNotEmpty) {
-              match = entries.first;
             }
             final int currentPlasma = match?.plasmaInfo.currentPlasma ?? 0;
             final int maxPlasma = math.max(
@@ -1084,11 +1085,134 @@ class MobileWalletTab extends StatelessWidget {
     );
   }
 
-  Widget _buildPendingCard(
-    BuildContext context,
-    SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
-  ) {
+}
+
+class _MobilePendingCard extends StatefulWidget {
+  const _MobilePendingCard({
+    required this.selectedAddress,
+    required this.hideBalances,
+    required this.formatBalance,
+  });
+
+  final String selectedAddress;
+  final bool hideBalances;
+  final String Function(BigInt raw, int decimals, {required bool hidden})
+  formatBalance;
+
+  @override
+  State<_MobilePendingCard> createState() => _MobilePendingCardState();
+}
+
+class _MobilePendingCardState extends State<_MobilePendingCard> {
+  final Set<String> _receivingHashes = <String>{};
+
+  bool _readAutoReceivePref() {
+    try {
+      return sharedPrefsService?.get(
+                kAutoReceiveKey,
+                defaultValue: kAutoReceiveDefaultValue,
+              )
+              as bool? ??
+          kAutoReceiveDefaultValue;
+    } on Object {
+      return kAutoReceiveDefaultValue;
+    }
+  }
+
+  bool _isReceiveWorkerBusy() {
+    if (_receivingHashes.isNotEmpty) {
+      return true;
+    }
+    if (!sl.isRegistered<AutoReceiveTxWorker>()) {
+      return false;
+    }
+    try {
+      return sl<AutoReceiveTxWorker>().running;
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<void> _toggleAutoReceive(bool enabled) async {
+    try {
+      await sharedPrefsService?.put(kAutoReceiveKey, enabled);
+      if (sl.isRegistered<AutoReceiveTxWorker>()) {
+        if (enabled) {
+          unawaited(
+            () async {
+              try {
+                await NodeUtils.getUnreceivedTransactions();
+                if (sl.isRegistered<AutoReceiveTxWorker>()) {
+                  await sl<AutoReceiveTxWorker>().autoReceive();
+                }
+              } on Object {
+                // Best-effort post-toggle sweep; worker logs & reports errors.
+              }
+            }(),
+          );
+        } else {
+          sl<AutoReceiveTxWorker>().clearPool();
+        }
+      }
+      if (mounted) {
+        setState(() {});
+      }
+    } on Object catch (error) {
+      unawaited(
+        NotificationUtils.sendNotificationError(
+          error,
+          mounted ? context.l10n.somethingWentWrong : 'Auto-receive',
+        ),
+      );
+    }
+  }
+
+  Future<void> _receiveSingleBlock(BuildContext context, Hash hash) async {
+    final String hashKey = hash.toString();
+    if (_isReceiveWorkerBusy() || !sl.isRegistered<AutoReceiveTxWorker>()) {
+      return;
+    }
+    final String receiveLabel = context.l10n.receive;
+    setState(() => _receivingHashes.add(hashKey));
+    try {
+      await sl<AutoReceiveTxWorker>().autoReceiveTransactionHash(hash);
+      if (!mounted || !context.mounted) {
+        return;
+      }
+      final String addr = widget.selectedAddress.isNotEmpty
+          ? widget.selectedAddress
+          : (kSelectedAddress ?? '');
+      if (addr.isNotEmpty) {
+        final Address parsed = Address.parse(addr);
+        _tryReadBloc<PendingTransactionsBloc>(
+          context,
+        )?.add(InfiniteListRefreshRequested(address: parsed));
+        _tryReadBloc<LatestTransactionsBloc>(
+          context,
+        )?.add(InfiniteListRefreshRequested(address: parsed));
+      }
+      final List<String> allAddresses = kDefaultAddressList
+          .whereType<String>()
+          .toList(growable: false);
+      if (allAddresses.isNotEmpty) {
+        _tryReadBloc<MultipleBalanceBloc>(
+          context,
+        )?.add(MultipleBalanceFetch(addresses: allAddresses));
+      }
+    } on Object catch (error) {
+      unawaited(NotificationUtils.sendNotificationError(error, receiveLabel));
+    } finally {
+      if (mounted) {
+        setState(() => _receivingHashes.remove(hashKey));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    final bool autoReceiveEnabled = _readAutoReceivePref();
+
     return BlocBuilder<
       PendingTransactionsBloc,
       InfiniteListState<AccountBlock>
@@ -1100,28 +1224,44 @@ class MobileWalletTab extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
                 child: Row(
                   children: <Widget>[
                     Expanded(
-                      child: Text(
-                        context.l10n.toReceive,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.textPrimary,
-                        ),
+                      child: Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              context.l10n.toReceive,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SyriusStatusBadge(
+                            label: '${items.length}',
+                            tone: items.isEmpty
+                                ? SyriusBadgeTone.neutral
+                                : SyriusBadgeTone.info,
+                            leadingDot: items.isNotEmpty,
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 8),
-                    SyriusStatusBadge(
-                      label: '${items.length}',
-                      tone: items.isEmpty
-                          ? SyriusBadgeTone.neutral
-                          : SyriusBadgeTone.info,
-                      leadingDot: items.isNotEmpty,
+                    SyriusPillButton(
+                      key: const Key('mobile_pending_auto_receive_toggle'),
+                      label: autoReceiveEnabled
+                          ? context.l10n.autoReceiveOn
+                          : context.l10n.autoReceiveOff,
+                      compact: true,
+                      onPressed: () =>
+                          unawaited(_toggleAutoReceive(!autoReceiveEnabled)),
                     ),
                   ],
                 ),
@@ -1138,7 +1278,7 @@ class MobileWalletTab extends StatelessWidget {
               else
                 for (int i = 0; i < items.length; i++) ...<Widget>[
                   if (i > 0) const SyriusDivider(),
-                  _buildPendingRow(context, tokens, uiPrefs, items[i]),
+                  _buildPendingRow(context, tokens, items[i]),
                 ],
             ],
           ),
@@ -1150,14 +1290,15 @@ class MobileWalletTab extends StatelessWidget {
   Widget _buildPendingRow(
     BuildContext context,
     SyriusThemeTokens tokens,
-    AppUiPreferencesNotifier uiPrefs,
     AccountBlock block,
   ) {
     final String symbol = block.token?.symbol ?? kZnnCoin.symbol;
     final int decimals = block.token?.decimals ?? kZnnCoin.decimals;
-    final String amountText = uiPrefs.hideBalances
+    final String amountText = widget.hideBalances
         ? '•••• $symbol'
-        : '+ ${_formatBalance(block.amount, decimals, hidden: false)} $symbol';
+        : '+ ${widget.formatBalance(block.amount, decimals, hidden: false)} '
+              '$symbol';
+    final bool isReceiving = _receivingHashes.contains(block.hash.toString());
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -1191,10 +1332,38 @@ class MobileWalletTab extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          SyriusStatusBadge(
-            label: context.l10n.pending,
-            tone: SyriusBadgeTone.info,
-          ),
+          if (sl.isRegistered<AutoReceiveTxWorker>())
+            BlocBuilder<AutoReceiveTxWorker, AutoReceiveTxState>(
+              bloc: sl<AutoReceiveTxWorker>(),
+              builder:
+                  (BuildContext buttonContext, AutoReceiveTxState workerState) {
+                    final bool isWorkerBusy =
+                        workerState.isRunning || _isReceiveWorkerBusy();
+                    return SyriusPillButton(
+                      key: Key('mobile_wallet_receive_pending_${block.hash}'),
+                      label: isReceiving
+                          ? buttonContext.l10n.receiving
+                          : buttonContext.l10n.receive,
+                      compact: true,
+                      isLoading: isReceiving,
+                      onPressed: isWorkerBusy
+                          ? null
+                          : () => unawaited(
+                              _receiveSingleBlock(context, block.hash),
+                            ),
+                    );
+                  },
+            )
+          else
+            SyriusPillButton(
+              key: Key('mobile_wallet_receive_pending_${block.hash}'),
+              label: isReceiving
+                  ? context.l10n.receiving
+                  : context.l10n.receive,
+              compact: true,
+              isLoading: isReceiving,
+              onPressed: null,
+            ),
         ],
       ),
     );

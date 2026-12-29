@@ -905,6 +905,12 @@ void main() {
         final _MockNotificationsBloc notificationsBloc =
             _MockNotificationsBloc();
         when(
+          () => notificationsBloc.state,
+        ).thenReturn(const NotificationsState());
+        when(
+          () => notificationsBloc.stream,
+        ).thenAnswer((_) => const Stream<NotificationsState>.empty());
+        when(
           () => notificationsBloc.addNotification(any()),
         ).thenAnswer((_) async {});
         when(

@@ -85,12 +85,20 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
       widget._mobileAuthService ??
       resolveMobileAuthService(capabilities: _caps);
 
+  static const Duration _kBiometricResumeGracePeriod = Duration(
+    milliseconds: 600,
+  );
+
   bool _biometricEnabled = false;
   bool _biometricInProgress = false;
   bool _backgroundedDuringBiometric = false;
   String? _biometricNotice;
   bool _secureCaptureActive = false;
+  bool _captureProtectionVerified = false;
   bool _screenshotWarningVisible = false;
+  int _revealGeneration = 0;
+  Completer<bool>? _resumeWaiter;
+  Timer? _resumeWaitTimer;
   StreamSubscription<void>? _screenshotSubscription;
 
   static bool _isBackgroundedState(AppLifecycleState? state) {
@@ -115,16 +123,20 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     unawaited(_loadBiometricAvailability());
     if (context.read<DumpMnemonicBloc>().state is DumpMnemonicUnlocked) {
-      _enableSeedRevealProtection();
+      unawaited(_activateSeedRevealProtection(context));
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
+      case AppLifecycleState.resumed:
+        _completeResumeWaiter(resumed: true);
       case AppLifecycleState.inactive:
         if (_caps.isMobile) {
-          _clearRevealedSeedOnBackground();
+          _clearRevealedSeedOnBackground(
+            clearLoading: !_biometricInProgress,
+          );
         }
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
@@ -132,10 +144,44 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
         if (_biometricInProgress) {
           _backgroundedDuringBiometric = true;
         }
+        _completeResumeWaiter(resumed: false);
         _clearRevealedSeedOnBackground();
-      case AppLifecycleState.resumed:
-        break;
     }
+  }
+
+  void _completeResumeWaiter({required bool resumed}) {
+    _resumeWaitTimer?.cancel();
+    _resumeWaitTimer = null;
+    final Completer<bool>? waiter = _resumeWaiter;
+    _resumeWaiter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(resumed);
+    }
+  }
+
+  Future<bool> _waitForResumeAfterInactive() {
+    final AppLifecycleState? currentState =
+        WidgetsBinding.instance.lifecycleState;
+    if (_isForegroundReadyForReveal(currentState)) {
+      return Future<bool>.value(true);
+    }
+    if (_isBackgroundedState(currentState) || _backgroundedDuringBiometric) {
+      return Future<bool>.value(false);
+    }
+    _completeResumeWaiter(resumed: false);
+    final Completer<bool> completer = Completer<bool>();
+    _resumeWaiter = completer;
+    _resumeWaitTimer = Timer(_kBiometricResumeGracePeriod, () {
+      _completeResumeWaiter(
+        resumed:
+            mounted &&
+            !_backgroundedDuringBiometric &&
+            _isForegroundReadyForReveal(
+              WidgetsBinding.instance.lifecycleState,
+            ),
+      );
+    });
+    return completer.future;
   }
 
   Future<bool> _resolveAllowBiometrics() async {
@@ -181,14 +227,16 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     });
   }
 
-  void _clearRevealedSeedOnBackground() {
+  void _clearRevealedSeedOnBackground({bool clearLoading = true}) {
     if (!mounted) {
       return;
     }
     final DumpMnemonicBloc bloc = context.read<DumpMnemonicBloc>();
     final DumpMnemonicState currentState = bloc.state;
     if (currentState is DumpMnemonicUnlocked ||
-        currentState is DumpMnemonicLoading) {
+        (clearLoading && currentState is DumpMnemonicLoading)) {
+      _revealGeneration += 1;
+      _captureProtectionVerified = false;
       bloc.add(const DumpMnemonicCleared());
       _passwordController.clear();
       _disableSeedRevealProtection();
@@ -200,25 +248,77 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
     }
   }
 
-  void _enableSeedRevealProtection() {
-    if (!_secureCaptureActive) {
-      _secureCaptureActive = true;
+  Object? _activeSecureCaptureOwner;
+
+  Future<void> _activateSeedRevealProtection(BuildContext context) async {
+    final int generation = ++_revealGeneration;
+    if (!_caps.isMobile) {
+      if (mounted && !_captureProtectionVerified) {
+        setState(() => _captureProtectionVerified = true);
+      }
+      _screenshotSubscription ??= _privacyScreenService.onScreenshotDetected
+          .listen((_) => _handleScreenshotDetected());
+      return;
+    }
+
+    final Object? previousOwner = _activeSecureCaptureOwner;
+    final Object captureOwner = Object();
+    _activeSecureCaptureOwner = captureOwner;
+    _secureCaptureActive = true;
+    final Future<bool> acquireFuture = _privacyScreenService
+        .acquireSecureCaptureProtection(captureOwner);
+    if (previousOwner != null) {
       unawaited(
-        _privacyScreenService.setSecureCaptureProtection(enabled: true),
+        _privacyScreenService.releaseSecureCaptureProtection(previousOwner),
       );
     }
+    final bool protected = await acquireFuture;
+    if (!mounted ||
+        generation != _revealGeneration ||
+        !identical(_activeSecureCaptureOwner, captureOwner)) {
+      if (protected) {
+        unawaited(
+          _privacyScreenService.releaseSecureCaptureProtection(captureOwner),
+        );
+      }
+      return;
+    }
+    if (!protected ||
+        !_isForegroundReadyForReveal(WidgetsBinding.instance.lifecycleState)) {
+      _captureProtectionVerified = false;
+      _disableSeedRevealProtection();
+      if (context.mounted) {
+        context.read<DumpMnemonicBloc>().add(const DumpMnemonicCleared());
+      }
+      _passwordController.clear();
+      if (!protected && context.mounted) {
+        unawaited(HapticFeedback.heavyImpact());
+        setState(() {
+          _biometricNotice = context.l10n.couldNotEnableScreenProtection;
+        });
+      }
+      return;
+    }
+
     _screenshotSubscription ??= _privacyScreenService.onScreenshotDetected
         .listen((_) => _handleScreenshotDetected());
+    setState(() {
+      _captureProtectionVerified = true;
+    });
+    unawaited(HapticFeedback.mediumImpact());
   }
 
   void _disableSeedRevealProtection() {
+    _captureProtectionVerified = false;
     unawaited(_screenshotSubscription?.cancel());
     _screenshotSubscription = null;
-    if (_secureCaptureActive) {
+    final Object? owner = _activeSecureCaptureOwner;
+    _activeSecureCaptureOwner = null;
+    if (_secureCaptureActive || owner != null) {
       _secureCaptureActive = false;
-      unawaited(
-        _privacyScreenService.setSecureCaptureProtection(enabled: false),
-      );
+      if (owner != null) {
+        unawaited(_privacyScreenService.releaseSecureCaptureProtection(owner));
+      }
     }
   }
 
@@ -278,10 +378,27 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
       }
       switch (result) {
         case BiometricAuthSuccess(:final String password):
-          final AppLifecycleState? lifecycleState =
-              WidgetsBinding.instance.lifecycleState;
-          if (_backgroundedDuringBiometric ||
-              !_isForegroundReadyForReveal(lifecycleState)) {
+          final bool resumed = _caps.isMobile
+              ? await _waitForResumeAfterInactive()
+              : _isForegroundReadyForReveal(
+                  WidgetsBinding.instance.lifecycleState,
+                );
+          if (!context.mounted) {
+            return;
+          }
+          if (_backgroundedDuringBiometric) {
+            return;
+          }
+          if (!resumed ||
+              !_isForegroundReadyForReveal(
+                WidgetsBinding.instance.lifecycleState,
+              )) {
+            if (_caps.isMobile) {
+              unawaited(HapticFeedback.heavyImpact());
+            }
+            setState(() {
+              _biometricNotice = context.l10n.biometricAuthenticationFailed;
+            });
             return;
           }
           context.read<DumpMnemonicBloc>().add(
@@ -319,6 +436,8 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _revealGeneration += 1;
+    _completeResumeWaiter(resumed: false);
     _disableSeedRevealProtection();
     _passwordController.dispose();
     super.dispose();
@@ -343,17 +462,16 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
             }
             _passwordController.clear();
             _biometricNotice = null;
-            _enableSeedRevealProtection();
-            if (_caps.isMobile) {
-              unawaited(HapticFeedback.mediumImpact());
-            }
+            unawaited(_activateSeedRevealProtection(context));
           case DumpMnemonicIncorrectPassword():
           case DumpMnemonicFailure():
+            _revealGeneration += 1;
             _disableSeedRevealProtection();
             if (_caps.isMobile) {
               unawaited(HapticFeedback.heavyImpact());
             }
           case DumpMnemonicInitial():
+            _revealGeneration += 1;
             _disableSeedRevealProtection();
             if (_screenshotWarningVisible) {
               setState(() {
@@ -365,10 +483,16 @@ class _ViewState extends State<_View> with WidgetsBindingObserver {
         }
       },
       builder: (BuildContext context, DumpMnemonicState state) {
-        final bool isLoading = state is DumpMnemonicLoading;
+        final bool isLoading =
+            state is DumpMnemonicLoading ||
+            (state is DumpMnemonicUnlocked &&
+                _caps.isMobile &&
+                !_captureProtectionVerified);
         final bool canSubmit =
             !isLoading && _passwordController.text.isNotEmpty;
-        final List<String>? seedWords = state is DumpMnemonicUnlocked
+        final List<String>? seedWords =
+            state is DumpMnemonicUnlocked &&
+                (!_caps.isMobile || _captureProtectionVerified)
             ? state.seedWords
             : null;
         final String? passwordError = switch (state) {

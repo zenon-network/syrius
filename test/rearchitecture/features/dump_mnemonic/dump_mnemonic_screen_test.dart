@@ -788,5 +788,131 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'completes biometric reveal on iOS when Face ID briefly leaves app '
+      'inactive before resuming within the grace window',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(390, 844));
+        final Completer<BiometricAuthResult> bioCompleter =
+            Completer<BiometricAuthResult>();
+        final _FakeMobileAuthService authService = _DelayedBiometricAuthService(
+          bioCompleter.future,
+        );
+        final MobilePrivacyScreenService privacyService =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              applySecureCaptureProtection: ({required bool enabled}) async {},
+            );
+        final DumpMnemonicBloc bloc = DumpMnemonicBloc(
+          walletPathProvider: () => '/tmp/unbacked_wallet',
+          decryptWalletFile: (_, _) async =>
+              _FakeWalletFile(_sample24Words.join(' ')),
+        );
+
+        try {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpWidget(
+            _buildTestApp(
+              DumpMnemonicScreen(
+                bloc: bloc,
+                privacyScreenService: privacyService,
+                mobileAuthService: authService,
+                capabilities: const RuntimePlatformCapabilities.ios(),
+                allowBiometrics: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          await tester.tap(
+            find.byKey(const Key('dump_mnemonic_biometric_button')),
+          );
+          await tester.pump();
+
+          // Face ID sheet makes app inactive when dismissing, then resolves
+          // right before AppLifecycleState.resumed arrives.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+
+          bioCompleter.complete(
+            const BiometricAuthSuccess('BiometricSecret1!'),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(bloc.state, isA<DumpMnemonicUnlocked>());
+          expect(find.byType(CompactSeedWordsGrid), findsOneWidget);
+          expect(find.text('abandon'), findsOneWidget);
+        } finally {
+          await _closeBloc(tester, bloc);
+        }
+      },
+    );
+
+    testWidgets(
+      'fails closed and never renders seed words when mobile capture '
+      'protection cannot be enabled',
+      (WidgetTester tester) async {
+        _configureViewport(tester, const Size(390, 844));
+        final MobilePrivacyScreenService failingPrivacyService =
+            MobilePrivacyScreenService(
+              capabilities: const RuntimePlatformCapabilities.ios(),
+              applySecureCaptureProtection: ({required bool enabled}) async {
+                if (enabled) {
+                  throw StateError('Capture protection unavailable');
+                }
+              },
+            );
+        final DumpMnemonicBloc bloc = DumpMnemonicBloc(
+          walletPathProvider: () => '/tmp/wallet',
+          decryptWalletFile: (_, _) async =>
+              _FakeWalletFile(_sample24Words.join(' ')),
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              DumpMnemonicScreen(
+                bloc: bloc,
+                privacyScreenService: failingPrivacyService,
+                mobileAuthService: _FakeMobileAuthService(),
+                capabilities: const RuntimePlatformCapabilities.ios(),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          await tester.enterText(find.byType(TextFormField), 'StrongPass1!');
+          await tester.pump();
+          await tester.tap(find.text('Continue'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+
+          expect(bloc.state, const DumpMnemonicInitial());
+          expect(find.byType(CompactSeedWordsGrid), findsNothing);
+          expect(find.text('abandon'), findsNothing);
+          expect(
+            find.text(
+              'Unable to enable screen capture protection. Recovery phrase '
+              'will not be shown.',
+            ),
+            findsOneWidget,
+          );
+        } finally {
+          await _closeBloc(tester, bloc);
+        }
+      },
+    );
   });
 }

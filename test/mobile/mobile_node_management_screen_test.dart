@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
+import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations_en.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/new_app_themes.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 
 class _MockNodeManagementBloc
     extends MockBloc<NodeManagementEvent, NodeManagementState>
@@ -25,6 +27,17 @@ void main() {
         successDetails: 'Connected',
         connectionUnavailableMessage: 'Unavailable',
         connectionFailedTitle: 'Failed',
+      ),
+    );
+    registerFallbackValue(
+      const NodeManagementConnectedChainIdSynced(chainId: 1),
+    );
+    registerFallbackValue(
+      const NodeManagementChainIdChanged(
+        newChainId: 1,
+        successTitle: 'Changed',
+        successDetails: 'Changed',
+        errorTitle: 'Error',
       ),
     );
   });
@@ -196,6 +209,124 @@ void main() {
         await tester.pump();
         verify(
           () => bloc.add(any(that: isA<NodeManagementConfirmNodeRequested>())),
+        ).called(1);
+      },
+    );
+
+    test(
+      'validateMobileNodeUrl accepts case-insensitive wss:// and rejects '
+      'loopback ws:// URLs',
+      () {
+        final AppLocalizations l10n = AppLocalizationsEn();
+        expect(
+          validateMobileNodeUrl('WSS://my.hc1node.com:35998', l10n: l10n),
+          isNull,
+        );
+        expect(
+          validateMobileNodeUrl('Wss://my.hc1node.com:35998', l10n: l10n),
+          isNull,
+        );
+        expect(
+          validateMobileNodeUrl('ws://localhost:35998', l10n: l10n),
+          l10n.nodeUrlMustUseWss,
+        );
+        expect(
+          validateMobileNodeUrl('ws://[::1]:35998', l10n: l10n),
+          l10n.nodeUrlMustUseWss,
+        );
+      },
+    );
+
+    testWidgets(
+      'syncs live NodeUtils chain ID, surfaces dual chain mismatch UI, '
+      'redacts credentialed URLs, and dispatches client chain ID changes',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _MockNodeManagementBloc bloc = _MockNodeManagementBloc();
+        const String credentialedNode = 'wss://user:secret@my.hc1node.com:35998';
+        const NodeManagementState mismatchState = NodeManagementState(
+          nodes: <String>[credentialedNode, nodeB],
+          selectedNode: credentialedNode,
+          confirmedNode: credentialedNode,
+          clientChainId: 1,
+          connectedNodeChainId: 3,
+          autoReceive: true,
+        );
+        when(() => bloc.state).thenReturn(mismatchState);
+        whenListen(
+          bloc,
+          const Stream<NodeManagementState>.empty(),
+          initialState: mismatchState,
+        );
+        when(() => bloc.isDefaultNode(any())).thenReturn(true);
+        when(() => bloc.isCommunityNode(any())).thenReturn(false);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: MobileNodeManagementScreen(bloc: bloc),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        // Credentialed URL must be redacted before display.
+        expect(find.textContaining('secret'), findsNothing);
+        expect(find.text('wss://my.hc1node.com:35998'), findsWidgets);
+
+        // Dual Chain ID and mismatch warning banner are visible.
+        expect(
+          find.byKey(const Key('mobile_node_chain_mismatch_banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Chain 3 · Client 1'), findsOneWidget);
+
+        // Publishing a live NodeUtils chain ID update dispatches sync event.
+        final NodeConnectionSnapshot prev =
+            NodeUtils.connectionStateListenable.value;
+        addTearDown(
+          () => NodeUtils.setCurrentNodeAndChainId(
+            prev.currentNode,
+            connectedNodeChainId: prev.connectedNodeChainId,
+          ),
+        );
+        NodeUtils.setCurrentNodeAndChainId(
+          nodeA,
+          connectedNodeChainId: 5,
+        );
+        await tester.pump();
+        verify(
+          () => bloc.add(
+            const NodeManagementConnectedChainIdSynced(chainId: 5),
+          ),
+        ).called(1);
+
+        // Tapping Follow node (3) dispatches NodeManagementChainIdChanged(3).
+        final Finder followNodeBtn = find.byKey(
+          const Key('mobile_chain_follow_node_button'),
+        );
+        await tester.scrollUntilVisible(
+          followNodeBtn,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(followNodeBtn);
+        await tester.pump();
+        verify(
+          () => bloc.add(
+            any(
+              that: isA<NodeManagementChainIdChanged>().having(
+                (NodeManagementChainIdChanged e) => e.newChainId,
+                'newChainId',
+                3,
+              ),
+            ),
+          ),
         ).called(1);
       },
     );

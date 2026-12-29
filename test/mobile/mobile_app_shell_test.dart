@@ -12,6 +12,7 @@ import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -19,6 +20,7 @@ import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/notifiers.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
@@ -78,6 +80,59 @@ class _MockFusePlasmaBloc extends MockBloc<FusePlasmaEvent, FusePlasmaState>
 class _MockCancelPlasmaBloc
     extends MockBloc<CancelPlasmaEvent, CancelPlasmaState>
     implements CancelPlasmaBloc {}
+
+class _MockAutoReceiveTxWorker extends MockCubit<AutoReceiveTxState>
+    implements AutoReceiveTxWorker {}
+
+class _InMemoryNotificationsRepo implements NotificationsRepository {
+  final List<StoredWalletNotification> stored = <StoredWalletNotification>[];
+  final StreamController<void> _changes = StreamController<void>.broadcast();
+  int _nextKey = 0;
+
+  @override
+  Future<void> addNotification(
+    WalletNotification notification, {
+    int maxEntries = kNotificationsEntriesLimit,
+  }) async {
+    if (maxEntries <= 0) {
+      stored.clear();
+    } else {
+      stored.insert(
+        0,
+        StoredWalletNotification(
+          key: _nextKey++,
+          notification: notification,
+        ),
+      );
+      if (stored.length > maxEntries) {
+        stored.removeRange(maxEntries, stored.length);
+      }
+    }
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> clearAllNotifications() async {
+    stored.clear();
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> deleteNotification(dynamic key) async {
+    stored.removeWhere((StoredWalletNotification item) => item.key == key);
+    _changes.add(null);
+  }
+
+  @override
+  Future<List<StoredWalletNotification>> loadNotifications({
+    int limit = kNotificationsResultLimit,
+  }) async {
+    return stored.take(limit).toList(growable: false);
+  }
+
+  @override
+  Stream<void> watchChanges() => _changes.stream;
+}
 
 class _MockNodeManagementBloc
     extends MockBloc<NodeManagementEvent, NodeManagementState>
@@ -163,6 +218,7 @@ void main() {
 
   setUpAll(() {
     registerFallbackValue(Address.parse(primaryAddress));
+    registerFallbackValue(emptyHash);
     registerFallbackValue(Uri.parse('wc:test@2'));
     registerFallbackValue(BigInt.zero);
     registerFallbackValue(
@@ -1707,6 +1763,252 @@ void main() {
         );
         expect(find.text('zenon:2'), findsOneWidget);
         expect(refreshCount, 1);
+      },
+    );
+
+    testWidgets(
+      'MobileAppShell renders floating notification banner, unread bell dot, '
+      'and notifications bottom sheet on 390x844 viewport',
+      (WidgetTester tester) async {
+        final _InMemoryNotificationsRepo repo = _InMemoryNotificationsRepo();
+        final NotificationsBloc notificationsBloc = NotificationsBloc(
+          repository: repo,
+          isDesktopPlatformCheck: () => false,
+        );
+        if (sl.isRegistered<NotificationsBloc>()) {
+          await sl.unregister<NotificationsBloc>();
+        }
+        sl.registerSingleton<NotificationsBloc>(notificationsBloc);
+        addTearDown(() async {
+          if (sl.isRegistered<NotificationsBloc>()) {
+            await sl.unregister<NotificationsBloc>();
+          }
+          await notificationsBloc.close();
+        });
+
+        await pumpMobileShell(tester, viewport: const Size(390, 844));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('mobile_shell_notifications_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('mobile_shell_notifications_unread_dot')),
+          findsNothing,
+        );
+
+        await notificationsBloc.addErrorNotification(
+          StateError('Node unreachable'),
+          'Send transaction',
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('mobile_notification_banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Send transaction'), findsOneWidget);
+        expect(
+          find.byKey(const Key('mobile_shell_notifications_unread_dot')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('mobile_shell_notifications_button')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('mobile_notifications_sheet')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('mobile_shell_notifications_unread_dot')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'MobileAppShell top bar surfaces Chain ID mismatch warning when '
+      'connected node chain differs from client chain',
+      (WidgetTester tester) async {
+        final NodeConnectionSnapshot prev =
+            NodeUtils.connectionStateListenable.value;
+        final int prevClientChainId = getChainIdentifier();
+        setChainIdentifier();
+        NodeUtils.setCurrentNodeAndChainId(
+          'wss://testnet.node:35998',
+          connectedNodeChainId: 3,
+        );
+        addTearDown(() {
+          setChainIdentifier(chainIdentifier: prevClientChainId);
+          NodeUtils.setCurrentNodeAndChainId(
+            prev.currentNode,
+            connectedNodeChainId: prev.connectedNodeChainId,
+          );
+          NodeUtils.notifyNodeStateChanged();
+        });
+
+        await pumpMobileShell(tester, viewport: const Size(390, 844));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Chain 3 · Client 1'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'MobileWalletTab and MobileActivityTab expose manual Receive buttons '
+      'and sync All Addresses filter with ShellNavigationController',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        sharedPrefsService = _FakeSharedPrefsService()
+          ..store[kAutoReceiveKey] = false;
+        final _MockAutoReceiveTxWorker worker = _MockAutoReceiveTxWorker();
+        final List<Hash> receivedHashes = <Hash>[];
+        when(() => worker.running).thenReturn(false);
+        when(() => worker.state).thenReturn(const AutoReceiveTxState());
+        whenListen(worker, const Stream<AutoReceiveTxState>.empty());
+        when(() => worker.autoReceiveTransactionHash(any())).thenAnswer((
+          Invocation inv,
+        ) async {
+          receivedHashes.add(inv.positionalArguments.first as Hash);
+          return null;
+        });
+        when(worker.clearPool).thenReturn(null);
+        when(worker.autoReceive).thenAnswer((_) async {});
+        if (sl.isRegistered<AutoReceiveTxWorker>()) {
+          await sl.unregister<AutoReceiveTxWorker>();
+        }
+        sl.registerSingleton<AutoReceiveTxWorker>(worker);
+        addTearDown(() async {
+          if (sl.isRegistered<AutoReceiveTxWorker>()) {
+            await sl.unregister<AutoReceiveTxWorker>();
+          }
+        });
+
+        final Hash pendingHash = Hash.digest(<int>[1, 2, 3, 4]);
+        final AccountBlock pendingBlock = AccountBlock.fromJson(
+          <String, dynamic>{
+            'version': 1,
+            'chainIdentifier': 1,
+            'blockType': BlockTypeEnum.userSend.index,
+            'hash': pendingHash.toString(),
+            'previousHash': emptyHash.toString(),
+            'height': 1,
+            'momentumAcknowledged': <String, dynamic>{
+              'hash': emptyHash.toString(),
+              'height': 1,
+            },
+            'address': secondaryAddress,
+            'toAddress': primaryAddress,
+            'amount': '500000000',
+            'tokenStandard': znnTokenStandard,
+            'fromBlockHash': emptyHash.toString(),
+            'descendantBlocks': const <dynamic>[],
+            'data': '',
+            'fusedPlasma': 0,
+            'difficulty': 0,
+            'nonce': '0000000000000000',
+            'basePlasma': 0,
+            'usedPlasma': 0,
+            'changesHash': emptyHash.toString(),
+            'publicKey': '',
+            'signature': '',
+            'token': kZnnCoin.toJson(),
+          },
+        );
+        final _MockPendingTransactionsBloc mockPending =
+            _MockPendingTransactionsBloc();
+        final InfiniteListState<AccountBlock> populatedPending =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[pendingBlock],
+              hasReachedMax: true,
+            );
+        when(() => mockPending.state).thenReturn(populatedPending);
+        whenListen(
+          mockPending,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: populatedPending,
+        );
+
+        final ShellNavigationController shellNav = ShellNavigationController();
+        addTearDown(shellNav.dispose);
+
+        await tester.pumpWidget(
+          Provider<ShellNavigationController>.value(
+            value: shellNav,
+            child: wrapWithShellProviders(
+              MobileAppShell(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onLockPressed: () {},
+                onRefreshRequested: () async {},
+                onChangeAutoLockTime: () async {},
+                mobilePrivacyScreenService: MobilePrivacyScreenService(
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                  applyNativeFlag: ({required bool enabled}) async {},
+                ),
+              ),
+              pending: mockPending,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Wallet tab pending card exposes Receive button & toggle.
+        final Finder walletReceiveBtn = find.byKey(
+          Key('mobile_wallet_receive_pending_$pendingHash'),
+        );
+        await tester.scrollUntilVisible(
+          walletReceiveBtn,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(walletReceiveBtn);
+        await tester.pumpAndSettle();
+        expect(walletReceiveBtn, findsOneWidget);
+        expect(
+          find.byKey(const Key('mobile_pending_auto_receive_toggle')),
+          findsOneWidget,
+        );
+        await tester.tap(walletReceiveBtn);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+        expect(receivedHashes, <Hash>[pendingHash]);
+
+        // 2. Activity tab syncs All Addresses toggle with shell nav
+        //    and exposes manual Receive button on Pending tab.
+        await tester.tap(find.byKey(const Key('mobile_nav_activity')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('mobile_activity_address_scope_button')),
+        );
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+        expect(shellNav.dashboardAllAddressesFilter.value, isTrue);
+
+        await tester.tap(find.text('Pending'));
+        await tester.pumpAndSettle();
+        final Finder activityReceiveBtn = find.byKey(
+          Key('mobile_activity_receive_pending_$pendingHash'),
+        );
+        expect(activityReceiveBtn, findsOneWidget);
+        await tester.tap(activityReceiveBtn);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+        expect(receivedHashes, <Hash>[pendingHash, pendingHash]);
       },
     );
   });

@@ -9,7 +9,6 @@ import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
-import 'package:zenon_syrius_wallet_flutter/utils/input_validators.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -35,9 +34,6 @@ abstract interface class MobileAutoNodeConnector {
 final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
   /// Creates a [DefaultMobileAutoNodeConnector].
   DefaultMobileAutoNodeConnector({
-    // Retained for caller consistency across platform-aware onboarding wiring;
-    // mobile auto-node selection always excludes embedded/localhost nodes.
-    // ignore: avoid_unused_constructor_parameters
     PlatformCapabilities? capabilities,
     SharedPrefsService? Function()? prefsProvider,
     this._communityNodes,
@@ -46,7 +42,10 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
     Future<bool> Function(String url)? establishConnection,
     Future<void> Function()? reconnectWebSocket,
     this._connectionTimeout = defaultConnectionTimeout,
-  }) : _prefsProvider = prefsProvider ?? _defaultPrefsProvider,
+  }) : _capabilities = (capabilities != null && capabilities.isMobile)
+           ? capabilities
+           : const RuntimePlatformCapabilities.android(),
+       _prefsProvider = prefsProvider ?? _defaultPrefsProvider,
        _hasCustomAssetLoader = loadCommunityNodesFromAssets != null,
        _loadCommunityNodesFromAssets =
            loadCommunityNodesFromAssets ?? _defaultLoadCommunityNodesFromAssets,
@@ -61,6 +60,7 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
   /// background failover.
   static const Duration defaultConnectionTimeout = Duration(seconds: 6);
 
+  final PlatformCapabilities _capabilities;
   final SharedPrefsService? Function() _prefsProvider;
   final List<String>? _communityNodes;
   final Random? _random;
@@ -115,10 +115,13 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
       return false;
     }
     final String trimmed = candidate.trim();
-    return trimmed.isNotEmpty &&
-        trimmed != kEmbeddedNode &&
-        trimmed != kLocalhostDefaultNodeUrl &&
-        InputValidators.node(trimmed) == null;
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    return NodeUtils.isAllowedNodeSelection(
+      trimmed,
+      capabilities: _capabilities,
+    );
   }
 
   Future<List<String>> _resolveRawCandidates() async {
@@ -164,10 +167,6 @@ final class DefaultMobileAutoNodeConnector implements MobileAutoNodeConnector {
     if (secureNodes.isNotEmpty) {
       secureNodes.shuffle(_random);
       return secureNodes;
-    }
-    if (usable.isNotEmpty) {
-      usable.shuffle(_random);
-      return usable;
     }
     return const <String>[];
   }

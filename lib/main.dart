@@ -499,6 +499,7 @@ void setup({
       PendingTransactionsBloc(zenon: zenon!),
     )
     ..registerSingleton<MultipleBalanceBloc>(MultipleBalanceBloc(zenon: zenon!))
+    ..registerSingleton<PlasmaStatsBloc>(PlasmaStatsBloc(zenon: zenon!))
     ..registerSingleton<AutoReceiveTxWorker>(AutoReceiveTxWorker())
     ..registerSingleton<NotificationsBloc>(NotificationsBloc())
     ..registerLazySingleton<HtlcSwapUnlockService>(
@@ -571,10 +572,13 @@ List<SingleChildWidget> buildMyAppBlocProviders() => <SingleChildWidget>[
   // MobileSendScreen) can resolve SendTransactionBloc without eager creation.
   BlocProvider<SendTransactionBloc>(create: (_) => SendTransactionBloc()),
   BlocProvider<MultipleBalanceBloc>.value(value: sl.get<MultipleBalanceBloc>()),
-  BlocProvider<PlasmaStatsBloc>(
-    create: (_) =>
-        PlasmaStatsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
-  ),
+  if (sl.isRegistered<PlasmaStatsBloc>())
+    BlocProvider<PlasmaStatsBloc>.value(value: sl.get<PlasmaStatsBloc>())
+  else
+    BlocProvider<PlasmaStatsBloc>(
+      create: (_) =>
+          PlasmaStatsBloc(zenon: zenon!)..add(const InfiniteListRequested()),
+    ),
 ];
 
 /// Root widget of the Syrius desktop wallet application.

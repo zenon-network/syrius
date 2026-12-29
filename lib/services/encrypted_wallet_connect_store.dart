@@ -31,6 +31,24 @@ typedef _PosixCloseDart = int Function(int);
 typedef _PosixErrnoLocationNative = ffi.Pointer<ffi.Int32> Function();
 typedef _PosixErrnoLocationDart = ffi.Pointer<ffi.Int32> Function();
 
+/// Returns the POSIX C library symbol that exposes the thread-local `errno`
+/// pointer on the active platform (`__error` on Darwin, `__errno` on Android
+/// Bionic, and `__errno_location` on glibc/Linux).
+@visibleForTesting
+String posixErrnoSymbolForPlatform({
+  required bool isMacOS,
+  required bool isIOS,
+  required bool isAndroid,
+}) {
+  if (isMacOS || isIOS) {
+    return '__error';
+  }
+  if (isAndroid) {
+    return '__errno';
+  }
+  return '__errno_location';
+}
+
 final class _PosixDirSyncBindings {
   _PosixDirSyncBindings._()
     : _open = _lib.lookupFunction<_PosixOpenNative, _PosixOpenDart>('open'),
@@ -38,7 +56,11 @@ final class _PosixDirSyncBindings {
       _close = _lib.lookupFunction<_PosixCloseNative, _PosixCloseDart>('close'),
       _errnoLocation = _lib
           .lookupFunction<_PosixErrnoLocationNative, _PosixErrnoLocationDart>(
-            Platform.isMacOS || Platform.isIOS ? '__error' : '__errno_location',
+            posixErrnoSymbolForPlatform(
+              isMacOS: Platform.isMacOS,
+              isIOS: Platform.isIOS,
+              isAndroid: Platform.isAndroid,
+            ),
           );
 
   static final ffi.DynamicLibrary _lib = ffi.DynamicLibrary.process();

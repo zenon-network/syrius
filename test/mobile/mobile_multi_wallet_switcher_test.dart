@@ -20,6 +20,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/notifiers/notifiers.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_file.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_utils.dart';
+import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockZenon extends Mock implements Zenon {}
@@ -495,6 +496,56 @@ void main() {
         } finally {
           await keyStoreBloc.close();
         }
+      },
+    );
+
+    test(
+      'WalletUtils.selectWalletPath resets shared transaction, balance, and '
+      'plasma BLoCs dormant and requestInitialTransactionsForAddress wakes '
+      'PlasmaStatsBloc',
+      () async {
+        final LatestTransactionsBloc sharedLatest = LatestTransactionsBloc(
+          zenon: mockZenon,
+        );
+        final PendingTransactionsBloc sharedPending = PendingTransactionsBloc(
+          zenon: mockZenon,
+        );
+        final MultipleBalanceBloc sharedBalance = MultipleBalanceBloc(
+          zenon: mockZenon,
+        );
+        final PlasmaStatsBloc sharedPlasma = PlasmaStatsBloc(zenon: mockZenon);
+        sl
+          ..registerSingleton<LatestTransactionsBloc>(sharedLatest)
+          ..registerSingleton<PendingTransactionsBloc>(sharedPending)
+          ..registerSingleton<MultipleBalanceBloc>(sharedBalance)
+          ..registerSingleton<PlasmaStatsBloc>(sharedPlasma);
+        addTearDown(() async {
+          await sharedLatest.close();
+          await sharedPending.close();
+          await sharedBalance.close();
+          await sharedPlasma.close();
+        });
+
+        kWalletPath = '/wallets/wallet_a';
+        await WalletUtils.selectWalletPath(
+          '/wallets/wallet_b',
+          capabilities: const RuntimePlatformCapabilities.ios(),
+          storeWalletPath: (_) async {},
+          stopHtlcSwapSync: () async {},
+          closeHtlcSwapStorage: () async {},
+        );
+
+        expect(sharedLatest.isWalletResetDormant, isTrue);
+        expect(sharedPending.isWalletResetDormant, isTrue);
+        expect(sharedPlasma.isWalletResetDormant, isTrue);
+        expect(sharedBalance.state.data, isNull);
+
+        requestInitialTransactionsForAddress(primaryAddress, reset: true);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(sharedLatest.isWalletResetDormant, isFalse);
+        expect(sharedPending.isWalletResetDormant, isFalse);
+        expect(sharedPlasma.isWalletResetDormant, isFalse);
       },
     );
   });

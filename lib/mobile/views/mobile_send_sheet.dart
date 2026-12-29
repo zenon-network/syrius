@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:zenon_syrius_wallet_flutter/chains/chains.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_notification_overlay.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_qr_scanner_screen.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
@@ -380,7 +381,8 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
         ],
       ),
       body: SafeArea(
-        child: BlocConsumer<SendTransactionBloc, SendTransactionState>(
+        child: MobileNotificationOverlay(
+          child: BlocConsumer<SendTransactionBloc, SendTransactionState>(
           listenWhen:
               (SendTransactionState previous, SendTransactionState current) =>
                   previous.status != current.status,
@@ -614,6 +616,7 @@ class _MobileSendScreenState extends State<MobileSendScreen> {
             );
           },
         ),
+      ),
       ),
     );
   }

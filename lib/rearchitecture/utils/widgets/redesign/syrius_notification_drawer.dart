@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -64,6 +65,8 @@ class SyriusNotificationDrawer extends StatelessWidget {
     this.onOpenAppsSettings,
     this.repository,
     this.notificationsListBloc,
+    this.width,
+    this.isBottomSheet = false,
     super.key,
   });
 
@@ -85,12 +88,22 @@ class SyriusNotificationDrawer extends StatelessWidget {
   /// Optional injected [NotificationsListBloc] for widget tests.
   final NotificationsListBloc? notificationsListBloc;
 
+  /// Optional explicit drawer width; defaults to `min(380, viewportWidth)` for
+  /// side drawers and `double.infinity` when [isBottomSheet] is `true`.
+  final double? width;
+
+  /// Whether this drawer is presented inside a mobile bottom sheet rather than
+  /// a desktop right slide-over panel.
+  final bool isBottomSheet;
+
   @override
   Widget build(BuildContext context) {
     final Widget body = _DrawerBody(
       onClose: onClose,
       pendingApprovals: pendingApprovals,
       onOpenAppsSettings: onOpenAppsSettings,
+      width: width,
+      isBottomSheet: isBottomSheet,
     );
     final NotificationsListBloc? injectedBloc = notificationsListBloc;
     if (injectedBloc != null) {
@@ -114,11 +127,15 @@ class _DrawerBody extends StatefulWidget {
     required this.onClose,
     this.pendingApprovals,
     this.onOpenAppsSettings,
+    this.width,
+    this.isBottomSheet = false,
   });
 
   final VoidCallback onClose;
   final List<PendingApprovalItem>? pendingApprovals;
   final VoidCallback? onOpenAppsSettings;
+  final double? width;
+  final bool isBottomSheet;
 
   @override
   State<_DrawerBody> createState() => _DrawerBodyState();
@@ -205,6 +222,134 @@ class _DrawerBodyState extends State<_DrawerBody> {
     final SyriusThemeTokens tokens = context.syriusTheme;
     final bool isDark = context.isDarkMode;
 
+    final double resolvedWidth = widget.isBottomSheet
+        ? (widget.width ?? double.infinity)
+        : (widget.width ?? math.min(380, MediaQuery.sizeOf(context).width));
+
+    final Widget panelContent = Container(
+      width: resolvedWidth,
+      decoration: BoxDecoration(
+        color: widget.isBottomSheet ? tokens.surface : tokens.glassSurface,
+        border: widget.isBottomSheet
+            ? null
+            : Border(left: BorderSide(color: tokens.border)),
+        borderRadius: widget.isBottomSheet
+            ? const BorderRadius.vertical(top: Radius.circular(18))
+            : null,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (widget.isBottomSheet) ...<Widget>[
+            const SizedBox(height: 10),
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: tokens.borderStrong,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 11, 10, 11),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    context.l10n.notifications,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                ),
+                BlocBuilder<NotificationsListBloc, NotificationsListState>(
+                  builder:
+                      (BuildContext context, NotificationsListState state) {
+                        final bool hasItems =
+                            state is NotificationsListPopulated &&
+                            state.notifications.isNotEmpty;
+                        return SyriusGhostButton(
+                          label: context.l10n.clear,
+                          fontSize: 12,
+                          onPressed: hasItems
+                              ? () => _confirmClearAll(context)
+                              : null,
+                        );
+                      },
+                ),
+                IconButton(
+                  iconSize: 16,
+                  splashRadius: 15,
+                  color: tokens.textMuted,
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: tokens.border),
+          Expanded(
+            child: BlocConsumer<NotificationsListBloc, NotificationsListState>(
+              listenWhen:
+                  (
+                    NotificationsListState previous,
+                    NotificationsListState current,
+                  ) {
+                    if (current is! NotificationsListPopulated ||
+                        current.actionError == null) {
+                      return false;
+                    }
+                    return previous is! NotificationsListPopulated ||
+                        previous.errorNonce != current.errorNonce;
+                  },
+              listener: (BuildContext context, NotificationsListState state) {
+                if (state is! NotificationsListPopulated ||
+                    state.actionError == null) {
+                  return;
+                }
+                final String title = switch (state.actionError!) {
+                  NotificationsListActionError.delete =>
+                    context.l10n.errorDeletingNotification,
+                  NotificationsListActionError.clearAll =>
+                    context.l10n.errorClearingNotifications,
+                };
+                unawaited(
+                  NotificationUtils.showForegroundError(
+                    context,
+                    state.actionException ?? FailureException(message: title),
+                    title,
+                  ),
+                );
+              },
+              builder: (BuildContext context, NotificationsListState state) {
+                return switch (state) {
+                  NotificationsListInitial() ||
+                  NotificationsListLoading() => const SyriusLoadingWidget(),
+                  NotificationsListFailure(:final SyriusException exception) =>
+                    SyriusErrorWidget(exception),
+                  NotificationsListPopulated(
+                    :final List<StoredWalletNotification> notifications,
+                  ) =>
+                    _buildList(context, tokens, notifications),
+                };
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (widget.isBottomSheet) {
+      return panelContent;
+    }
+
     return TweenAnimationBuilder<double>(
       duration: const Duration(milliseconds: 240),
       curve: const Cubic(0.2, 0.8, 0.2, 1),
@@ -231,129 +376,7 @@ class _DrawerBodyState extends State<_DrawerBody> {
         child: ClipRect(
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-            child: Container(
-              width: 380,
-              decoration: BoxDecoration(
-                color: tokens.glassSurface,
-                border: Border(left: BorderSide(color: tokens.border)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 11, 10, 11),
-                    child: Row(
-                      children: <Widget>[
-                        Text(
-                          context.l10n.notifications,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                        const Spacer(),
-                        BlocBuilder<
-                          NotificationsListBloc,
-                          NotificationsListState
-                        >(
-                          builder:
-                              (
-                                BuildContext context,
-                                NotificationsListState state,
-                              ) {
-                                final bool hasItems =
-                                    state is NotificationsListPopulated &&
-                                    state.notifications.isNotEmpty;
-                                return SyriusGhostButton(
-                                  label: context.l10n.clear,
-                                  fontSize: 12,
-                                  onPressed: hasItems
-                                      ? () => _confirmClearAll(context)
-                                      : null,
-                                );
-                              },
-                        ),
-                        IconButton(
-                          iconSize: 16,
-                          splashRadius: 15,
-                          color: tokens.textMuted,
-                          onPressed: widget.onClose,
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Divider(height: 1, color: tokens.border),
-                  Expanded(
-                    child:
-                        BlocConsumer<
-                          NotificationsListBloc,
-                          NotificationsListState
-                        >(
-                          listenWhen:
-                              (
-                                NotificationsListState previous,
-                                NotificationsListState current,
-                              ) {
-                                if (current is! NotificationsListPopulated ||
-                                    current.actionError == null) {
-                                  return false;
-                                }
-                                return previous
-                                        is! NotificationsListPopulated ||
-                                    previous.errorNonce != current.errorNonce;
-                              },
-                          listener:
-                              (
-                                BuildContext context,
-                                NotificationsListState state,
-                              ) {
-                                if (state is! NotificationsListPopulated ||
-                                    state.actionError == null) {
-                                  return;
-                                }
-                                final String title = switch (state
-                                    .actionError!) {
-                                  NotificationsListActionError.delete =>
-                                    context.l10n.errorDeletingNotification,
-                                  NotificationsListActionError.clearAll =>
-                                    context.l10n.errorClearingNotifications,
-                                };
-                                unawaited(
-                                  NotificationUtils.showForegroundError(
-                                    context,
-                                    state.actionException ??
-                                        FailureException(message: title),
-                                    title,
-                                  ),
-                                );
-                              },
-                          builder:
-                              (
-                                BuildContext context,
-                                NotificationsListState state,
-                              ) {
-                                return switch (state) {
-                                  NotificationsListInitial() ||
-                                  NotificationsListLoading() =>
-                                    const SyriusLoadingWidget(),
-                                  NotificationsListFailure(
-                                    :final SyriusException exception,
-                                  ) =>
-                                    SyriusErrorWidget(exception),
-                                  NotificationsListPopulated(
-                                    :final List<StoredWalletNotification>
-                                    notifications,
-                                  ) =>
-                                    _buildList(context, tokens, notifications),
-                                };
-                              },
-                        ),
-                  ),
-                ],
-              ),
-            ),
+            child: panelContent,
           ),
         ),
       ),

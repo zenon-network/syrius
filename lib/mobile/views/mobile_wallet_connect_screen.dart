@@ -8,6 +8,7 @@ import 'package:provider/single_child_widget.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile_qr_parser.dart';
+import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_notification_overlay.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/views/mobile_qr_scanner_screen.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
@@ -173,7 +174,8 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
         ),
       ),
       body: SafeArea(
-        child: BlocConsumer<WalletConnectPairBloc, WalletConnectPairState>(
+        child: MobileNotificationOverlay(
+          child: BlocConsumer<WalletConnectPairBloc, WalletConnectPairState>(
           listener: (BuildContext context, WalletConnectPairState state) {
             if (state.status == WalletConnectPairStatus.success) {
               _uriController.clear();
@@ -208,6 +210,7 @@ class _MobileWalletConnectViewState extends State<_MobileWalletConnectView> {
             );
           },
         ),
+      ),
       ),
     );
   }
