@@ -14,10 +14,12 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/wakelock_coordinator.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../helpers/embedded_node_genesis_helper.dart';
+import '../helpers/fake_wakelock.dart';
 
 class _InMemorySharedPrefsService extends Fake implements SharedPrefsService {
   final Map<String, dynamic> store = <String, dynamic>{};
@@ -493,8 +495,7 @@ void main() {
 
       await NodeUtils.closeEmbeddedNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
-        isWakelockEnabled: () async => false,
-        disableWakelock: () async {},
+        wakelock: fakeWakelock(),
         embeddedStoppedStream: stoppedController.stream,
         stopNode: () {
           stopCalls += 1;
@@ -533,8 +534,7 @@ void main() {
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
           isAppShutdown: true,
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () {
             scheduleMicrotask(() => stoppedController.add(null));
@@ -562,8 +562,7 @@ void main() {
         kEmbeddedNodeRunning = true;
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () {
             scheduleMicrotask(() => stoppedController.add(null));
@@ -592,8 +591,7 @@ void main() {
         kEmbeddedNodeRunning = true;
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () {
             stopCalls += 1;
@@ -626,8 +624,7 @@ void main() {
             );
         final Future<void> retryCloseFuture = NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () {
             stopCalls += 1;
@@ -657,8 +654,7 @@ void main() {
 
       await NodeUtils.closeEmbeddedNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
-        isWakelockEnabled: () async => false,
-        disableWakelock: () async {},
+        wakelock: fakeWakelock(),
         embeddedStoppedStream: stoppedController.stream,
         stopNode: () => false,
         stopTimeout: const Duration(seconds: 5),
@@ -680,8 +676,7 @@ void main() {
         kEmbeddedNodeRunning = true;
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () => true,
           stopTimeout: const Duration(milliseconds: 15),
@@ -695,8 +690,7 @@ void main() {
         // cancel the exit listener prematurely.
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () => false,
           stopTimeout: const Duration(milliseconds: 20),
@@ -720,8 +714,7 @@ void main() {
             );
         final Future<void> retryCloseFuture = NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () => false,
           stopTimeout: const Duration(seconds: 5),
@@ -1115,8 +1108,7 @@ void main() {
         embeddedRootDir: tempRoot,
         probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
         establishConnection: (_) async => false,
-        isWakelockEnabled: () async => true,
-        enableWakelock: () async {},
+        wakelock: fakeWakelock(),
         spawnEmbeddedNode: () async {
           spawns += 1;
         },
@@ -1131,12 +1123,72 @@ void main() {
       // Closing embedded node clears kEmbeddedNodeChainId.
       await NodeUtils.closeEmbeddedNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
-        isWakelockEnabled: () async => false,
-        disableWakelock: () async {},
+        wakelock: fakeWakelock(),
         stopNode: () => false,
       );
       expect(kEmbeddedNodeRunning, isFalse);
       expect(kEmbeddedNodeChainId, isNull);
+    });
+
+    test('keeps the computer awake while the embedded node runs without '
+        'dropping a swap that still needs it', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 1;
+      sharedPrefsService = prefs;
+      final List<String> calls = <String>[];
+      final WakelockCoordinator wakelock = fakeWakelock(calls);
+
+      Future<void> runNode() => NodeUtils.setNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        embeddedRootDir: tempRoot,
+        probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
+        establishConnection: (_) async => false,
+        wakelock: wakelock,
+        spawnEmbeddedNode: () async {},
+      );
+      Future<void> closeNode() => NodeUtils.closeEmbeddedNode(
+        capabilities: const RuntimePlatformCapabilities.macOS(),
+        wakelock: wakelock,
+        stopNode: () => false,
+      );
+
+      await runNode();
+      await closeNode();
+      await pumpEventQueue();
+      expect(calls, <String>['enable', 'disable']);
+
+      calls.clear();
+      await runNode();
+      wakelock.acquire(WakelockHolder.p2pSwaps);
+      await closeNode();
+      await pumpEventQueue();
+      expect(calls, <String>['enable']);
+    });
+
+    test('does not keep the computer awake when the embedded node fails to '
+        'launch', () async {
+      final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+      prefs.store[kSelectedNodeKey] = kEmbeddedNode;
+      prefs.store[kChainIdKey] = 1;
+      sharedPrefsService = prefs;
+      final List<String> calls = <String>[];
+
+      await expectLater(
+        NodeUtils.setNode(
+          capabilities: const RuntimePlatformCapabilities.macOS(),
+          embeddedRootDir: tempRoot,
+          probeNodeChainId: (_) async =>
+              const NodeChainProbeResult.unreachable(),
+          establishConnection: (_) async => false,
+          wakelock: fakeWakelock(calls),
+          spawnEmbeddedNode: () async => throw StateError('spawn failed'),
+        ),
+        throwsStateError,
+      );
+      await pumpEventQueue();
+      expect(kEmbeddedNodeRunning, isFalse);
+      expect(calls, isEmpty);
     });
 
     test('skips launching embedded node without crashing when custom chain has '
@@ -1152,8 +1204,7 @@ void main() {
         embeddedRootDir: tempRoot,
         probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
         establishConnection: (_) async => false,
-        isWakelockEnabled: () async => true,
-        enableWakelock: () async {},
+        wakelock: fakeWakelock(),
         spawnEmbeddedNode: () async {
           spawns += 1;
         },
@@ -1188,8 +1239,7 @@ void main() {
         embeddedRootDir: tempRoot,
         probeNodeChainId: (_) async => const NodeChainProbeResult.unreachable(),
         establishConnection: (_) async => false,
-        isWakelockEnabled: () async => true,
-        enableWakelock: () async {},
+        wakelock: fakeWakelock(),
         spawnEmbeddedNode: () async {
           spawns += 1;
         },
@@ -1232,8 +1282,7 @@ void main() {
         kEmbeddedNodeChainId = 73404;
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () => true,
           stopTimeout: const Duration(milliseconds: 15),
@@ -1252,8 +1301,7 @@ void main() {
           probeNodeChainId: (_) async =>
               const NodeChainProbeResult.unreachable(),
           establishConnection: (_) async => false,
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
         expect(prepareCalls, 0);
@@ -1276,8 +1324,7 @@ void main() {
           probeNodeChainId: (_) async =>
               const NodeChainProbeResult.unreachable(),
           establishConnection: (_) async => false,
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
         expect(prepareCalls, 1);
@@ -1309,8 +1356,7 @@ void main() {
             connectedUrls.add(url);
             return true;
           },
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
 
@@ -1352,8 +1398,7 @@ void main() {
             establishCalls += 1;
             return true;
           },
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
 
@@ -1392,8 +1437,7 @@ void main() {
           },
           establishConnection: (_) async => false,
           prepareConfig: (_) async => prepareCalls += 1,
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
 
@@ -1435,8 +1479,7 @@ void main() {
           },
           establishConnection: (_) async => false,
           prepareConfig: (_) async => prepareCalls += 1,
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
 
@@ -1593,8 +1636,7 @@ void main() {
             established.add(url);
             return true;
           },
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
         expect(established, <String>[kLocalhostDefaultNodeUrl]);
@@ -1723,8 +1765,7 @@ void main() {
           embeddedRootDir: tempRoot,
           probeNodeChainId: (_) async =>
               const NodeChainProbeResult.unreachable(),
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
 
@@ -1905,8 +1946,7 @@ void main() {
           embeddedRootDir: tempRoot,
           probeNodeChainId: (_) async =>
               const NodeChainProbeResult.unreachable(),
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async => spawns += 1,
         );
 
@@ -2104,8 +2144,7 @@ void main() {
           embeddedRootDir: tempRoot,
           probeNodeChainId: (_) async =>
               const NodeChainProbeResult.unreachable(),
-          isWakelockEnabled: () async => true,
-          enableWakelock: () async {},
+          wakelock: fakeWakelock(),
           spawnEmbeddedNode: () async {},
         );
 

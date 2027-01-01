@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logging/logging.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/block_data.dart';
@@ -11,6 +10,7 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/extensions/date_time_extension.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/wakelock_coordinator.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -43,8 +43,8 @@ class HtlcSwapSyncService {
     @visibleForTesting this._chainIdProvider,
     @visibleForTesting this._wipeGenerationProvider,
     @visibleForTesting this._idleBackstopInterval = _kIdleBackstopInterval,
-    @visibleForTesting Future<void> Function()? wakelockEnabler,
-  }) : _wakelockEnabler = wakelockEnabler ?? WakelockPlus.enable;
+    @visibleForTesting WakelockCoordinator? wakelock,
+  }) : _wakelock = wakelock ?? WakelockCoordinator.instance;
 
   final Logger _logger = Logger('HtlcSwapsHandler');
 
@@ -55,7 +55,7 @@ class HtlcSwapSyncService {
   final int? Function()? _chainIdProvider;
   final int Function(int chainId)? _wipeGenerationProvider;
   final Duration _idleBackstopInterval;
-  final Future<void> Function() _wakelockEnabler;
+  final WakelockCoordinator _wakelock;
 
   bool _isRunning = false;
   Timer? _timer;
@@ -68,7 +68,6 @@ class HtlcSwapSyncService {
   int? _lastObservedRawChainId;
   int _lastObservedConnectionRevision = -1;
   bool _inInternalExpiryStore = false;
-  bool _wakelockEnableInFlight = false;
 
   /// Whether HTLC swap synchronization is currently active (running or
   /// awaiting event-driven swap wakeups).
@@ -178,6 +177,7 @@ class HtlcSwapSyncService {
     _isRunning = false;
     _pendingWakeup = false;
     _lifecycleGeneration += 1;
+    _wakelock.release(WakelockHolder.p2pSwaps);
     if (_listeningToNodeState) {
       NodeUtils.connectionStateListenable.removeListener(
         _onNodeConnectionChanged,
@@ -236,6 +236,11 @@ class HtlcSwapSyncService {
 
       final List<HtlcSwap> unresolvedSwaps = await _swapRepository
           .getSwapsByState(_kUnresolvedStates);
+      // While the chain ID is unknown the repository returns no swaps, which
+      // says nothing about whether one still needs the computer awake.
+      if (!chainIdUnknown && _isRunning && generation == _lifecycleGeneration) {
+        _updateWakelock(unresolvedSwaps);
+      }
       final bool wsClosed = _zenon.wsClient.isClosed();
       if (unresolvedSwaps.isEmpty) {
         // Never treat an unknown chain ID (`kNodeChainId == null`) as idle:
@@ -247,9 +252,6 @@ class HtlcSwapSyncService {
         nextIsIdleBackstop = !chainIdUnknown;
         return;
       }
-      // Power management is best-effort. A slow or unavailable desktop portal
-      // must not delay block scanning, automatic unlock or stop().
-      unawaited(_enableWakelockIfNeeded(generation));
       if (wsClosed) {
         return;
       }
@@ -358,26 +360,33 @@ class HtlcSwapSyncService {
     });
   }
 
-  Future<void> _enableWakelockIfNeeded(int generation) async {
-    if (!_isRunning ||
-        generation != _lifecycleGeneration ||
-        !platformCapabilities.isDesktop ||
-        _wakelockEnableInFlight) {
-      return;
+  void _updateWakelock(List<HtlcSwap> unresolvedSwaps) {
+    final int now = DateTime.now().unixTimestamp;
+    if (platformCapabilities.isDesktop &&
+        unresolvedSwaps.any((HtlcSwap swap) => _needsWakelock(swap, now))) {
+      _wakelock.acquire(WakelockHolder.p2pSwaps);
+    } else {
+      _wakelock.release(WakelockHolder.p2pSwaps);
     }
-    _wakelockEnableInFlight = true;
-    try {
-      final bool hasActiveIncoming = await hasActiveIncomingSwaps();
-      if (hasActiveIncoming &&
-          _isRunning &&
-          generation == _lifecycleGeneration) {
-        await _wakelockEnabler();
-      }
-    } on Object catch (e, stackTrace) {
-      _logger.log(Level.WARNING, '_enableWakelockIfNeeded', e, stackTrace);
-    } finally {
-      _wakelockEnableInFlight = false;
+  }
+
+  bool _needsWakelock(HtlcSwap swap, int now) {
+    if (swap.direction != P2pSwapDirection.incoming) {
+      return false;
     }
+    if (swap.state == P2pSwapState.active) {
+      return true;
+    }
+    // A swap becomes reclaimable kMinSafeTimeToCompleteSwap before its counter
+    // HTLC expires. Until it does expire, the counterparty can still publish
+    // the preimage, and a known preimage can be used until the initial HTLC
+    // expires.
+    final int? deadline = swap.preimage == null
+        ? swap.counterHtlcExpirationTime
+        : swap.initialHtlcExpirationTime;
+    return swap.state == P2pSwapState.reclaimable &&
+        deadline != null &&
+        deadline >= now;
   }
 
   Future<int?> _getHtlcFrontierHeight() async {

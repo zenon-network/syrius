@@ -24,6 +24,7 @@ import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 import '../../helpers/embedded_node_genesis_helper.dart';
+import '../../helpers/fake_wakelock.dart';
 
 class MockNodeManagementRepository extends Mock
     implements NodeManagementRepository {}
@@ -2499,8 +2500,7 @@ void main() {
       kEmbeddedNodeRunning = true;
       await NodeUtils.closeEmbeddedNode(
         capabilities: const RuntimePlatformCapabilities.macOS(),
-        isWakelockEnabled: () async => false,
-        disableWakelock: () async {},
+        wakelock: fakeWakelock(),
         embeddedStoppedStream: stoppedController.stream,
         stopNode: () => true,
         stopTimeout: const Duration(milliseconds: 15),
@@ -2583,8 +2583,7 @@ void main() {
         kEmbeddedNodeRunning = true;
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () => true,
           stopTimeout: const Duration(milliseconds: 15),
@@ -3585,8 +3584,7 @@ void main() {
       when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
         await NodeUtils.closeEmbeddedNode(
           capabilities: const RuntimePlatformCapabilities.macOS(),
-          isWakelockEnabled: () async => false,
-          disableWakelock: () async {},
+          wakelock: fakeWakelock(),
           embeddedStoppedStream: stoppedController.stream,
           stopNode: () => true,
           stopTimeout: const Duration(milliseconds: 15),
@@ -3751,8 +3749,7 @@ void main() {
         when(() => repository.stopEmbeddedNode()).thenAnswer((_) async {
           await NodeUtils.closeEmbeddedNode(
             capabilities: const RuntimePlatformCapabilities.macOS(),
-            isWakelockEnabled: () async => false,
-            disableWakelock: () async {},
+            wakelock: fakeWakelock(),
             embeddedStoppedStream: stoppedController.stream,
             stopNode: () => true,
             stopTimeout: const Duration(milliseconds: 15),
@@ -5869,8 +5866,7 @@ void main() {
                   kEmbeddedNodeRunning = false;
                   kEmbeddedNodeChainId = null;
                 },
-                isWakelockEnabled: () async => true,
-                enableWakelock: () async {},
+                wakelock: fakeWakelock(events),
                 spawnEmbeddedNode: () async {
                   events.add('spawn');
                 },
@@ -5884,7 +5880,7 @@ void main() {
 
           final bool connected = await repository.connectToNode(kEmbeddedNode);
           expect(connected, isTrue);
-          expect(events, <String>['close', 'spawn']);
+          expect(events, <String>['close', 'spawn', 'enable']);
           expect(kEmbeddedNodeRunning, isTrue);
           expect(kEmbeddedNodeChainId, 73404);
 
@@ -6208,8 +6204,7 @@ void main() {
           // running.
           await NodeUtils.closeEmbeddedNode(
             capabilities: const RuntimePlatformCapabilities.macOS(),
-            isWakelockEnabled: () async => false,
-            disableWakelock: () async {},
+            wakelock: fakeWakelock(),
             embeddedStoppedStream: stoppedController.stream,
             stopNode: () => true,
             stopTimeout: const Duration(milliseconds: 15),
@@ -6290,8 +6285,7 @@ void main() {
                 closeEmbeddedNode: () async {
                   await NodeUtils.closeEmbeddedNode(
                     capabilities: const RuntimePlatformCapabilities.macOS(),
-                    isWakelockEnabled: () async => false,
-                    disableWakelock: () async {},
+                    wakelock: fakeWakelock(),
                     embeddedStoppedStream: stoppedController.stream,
                     stopNode: () => true,
                     stopTimeout: const Duration(milliseconds: 15),
