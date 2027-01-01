@@ -110,5 +110,38 @@ void main() {
       await pumpEventQueue();
       expect(calls, <String>['enable', 'enable', 'disable', 'disable']);
     });
+
+    for (final bool retrySucceeds in <bool>[true, false]) {
+      test('retries a failed disable before enabling again, and enables '
+          'when the retry ${retrySucceeds ? 'succeeds' : 'fails'}', () async {
+        final List<String> calls = <String>[];
+        int disables = 0;
+        final WakelockCoordinator wakelock = WakelockCoordinator(
+          enable: () async => calls.add('enable'),
+          disable: () async {
+            calls.add('disable');
+            disables += 1;
+            if (disables == 1 || (disables == 2 && !retrySucceeds)) {
+              throw StateError('portal unavailable');
+            }
+          },
+        )..acquire(WakelockHolder.p2pSwaps);
+        await pumpEventQueue();
+        wakelock.release(WakelockHolder.p2pSwaps);
+        await pumpEventQueue();
+
+        wakelock.acquire(WakelockHolder.p2pSwaps);
+        await pumpEventQueue();
+        expect(calls, <String>['enable', 'disable', 'disable', 'enable']);
+
+        // The next cycle starts clean.
+        calls.clear();
+        wakelock.release(WakelockHolder.p2pSwaps);
+        await pumpEventQueue();
+        wakelock.acquire(WakelockHolder.p2pSwaps);
+        await pumpEventQueue();
+        expect(calls, <String>['disable', 'enable']);
+      });
+    }
   });
 }

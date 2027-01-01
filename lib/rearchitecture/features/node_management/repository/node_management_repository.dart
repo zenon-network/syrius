@@ -632,7 +632,10 @@ final class DefaultNodeManagementRepository
   @override
   Future<void> stopEmbeddedNode() =>
       (_closeEmbeddedNode ??
-      () => NodeUtils.closeEmbeddedNode(capabilities: _caps))();
+      () => NodeUtils.closeEmbeddedNode(
+        capabilities: _caps,
+        wakelock: _wakelock,
+      ))();
 
   @override
   bool isEmbeddedNodeRunning() => kEmbeddedNodeRunning;

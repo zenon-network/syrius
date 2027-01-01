@@ -5902,6 +5902,30 @@ void main() {
         },
       );
 
+      test('connectToNode(kEmbeddedNode) releases the wakelock when the new '
+          'embedded node never accepts a connection', () async {
+        final _InMemorySharedPrefsService prefs = _InMemorySharedPrefsService();
+        prefs.store[kChainIdKey] = 1;
+        final List<String> calls = <String>[];
+        final DefaultNodeManagementRepository repository =
+            DefaultNodeManagementRepository(
+              prefsService: prefs,
+              capabilities: const RuntimePlatformCapabilities.macOS(),
+              embeddedRootDir: tempRoot,
+              probeNodeChainIdentifier: (_) async =>
+                  const NodeChainProbeResult.unreachable(),
+              wakelock: fakeWakelock(calls),
+              spawnEmbeddedNode: () async {},
+              establishConnection: (_) async => false,
+              embeddedConnectTimeout: const Duration(milliseconds: 20),
+              embeddedConnectPollInterval: const Duration(milliseconds: 5),
+            );
+
+        expect(await repository.connectToNode(kEmbeddedNode), isFalse);
+        await pumpEventQueue();
+        expect(calls, <String>['enable', 'disable']);
+      });
+
       test('connectToNode(kEmbeddedNode) throws missing-genesis exception for '
           'custom chain when localhost is unreachable without stopping or '
           'spawning', () async {

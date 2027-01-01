@@ -1107,7 +1107,7 @@ class NodeUtils {
     bool isAppShutdown = false,
     @visibleForTesting bool Function()? stopNode,
     @visibleForTesting Stream<dynamic>? embeddedStoppedStream,
-    @visibleForTesting WakelockCoordinator? wakelock,
+    WakelockCoordinator? wakelock,
     @visibleForTesting Duration stopTimeout = _defaultEmbeddedStopTimeout,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
