@@ -842,6 +842,21 @@ void main() {
         ),
         isTrue,
       );
+      for (final String eventName in <String>[
+        'onPairingDelete',
+        'onPairingExpire',
+      ]) {
+        expect(
+          logs
+              .singleWhere(
+                (LogRecord record) => record.message.contains(
+                  'async $eventName listener error',
+                ),
+              )
+              .level,
+          Level.WARNING,
+        );
+      }
       expect(
         logs.any(
           (LogRecord record) =>

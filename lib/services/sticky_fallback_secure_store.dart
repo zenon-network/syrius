@@ -16,6 +16,7 @@ import 'package:mutex/mutex.dart';
 import 'package:reown_core/crypto/crypto.dart';
 import 'package:reown_core/events/events.dart';
 import 'package:reown_core/events/events_tracker.dart';
+import 'package:reown_core/heartbit/heartbeat.dart';
 import 'package:reown_core/pairing/expirer.dart';
 import 'package:reown_core/pairing/json_rpc_history.dart';
 import 'package:reown_core/pairing/pairing.dart';
@@ -98,6 +99,16 @@ ReownCore createDesktopReownCore({
         fromJson: (dynamic value) => value as List<String>,
       );
   }
+
+  final Expirer resolvedExpirer = core.expirer as Expirer;
+  core.expirer = _GuardedExpirer(
+    storage: resolvedExpirer.storage,
+    context: resolvedExpirer.context,
+    version: resolvedExpirer.version,
+    fromJson: resolvedExpirer.fromJson,
+  );
+  final HeartBeat defaultHeartBeat = core.heartbeat as HeartBeat;
+  core.heartbeat = _GuardedHeartBeat(interval: defaultHeartBeat.interval);
 
   final IStore<Map<String, dynamic>> resolvedStorage = core.storage;
   final bool encryptedFallback =
@@ -199,6 +210,13 @@ class ConfirmingRelayClient extends RelayClient {
     required super.topicMap,
     super.socketHandler,
   });
+
+  late final Event<EventArgs> _guardedOnRelayClientConnect = _guardedAsyncEvent(
+    'onRelayClientConnect',
+  );
+
+  @override
+  Event<EventArgs> get onRelayClientConnect => _guardedOnRelayClientConnect;
 
   static const int _maxTrackedTopics = 512;
 
@@ -410,6 +428,54 @@ class ConfirmingRelayClient extends RelayClient {
   }
 }
 
+final Logger _asyncListenerLogger = Logger('WalletConnectService');
+
+GuardedEvent<T> _guardedAsyncEvent<T extends EventArgs>(String eventName) {
+  return GuardedEvent<T>(
+    onAsyncError: (Object error, StackTrace _) {
+      _asyncListenerLogger.warning(
+        'Suppressed async $eventName listener error '
+        '(${_summarizeAsyncListenerError(error)})',
+      );
+    },
+  );
+}
+
+String _summarizeAsyncListenerError(Object error) {
+  if (error is ReownCoreError) {
+    return 'ReownCoreError(code=${error.code})';
+  }
+  if (error is JsonRpcError) {
+    return 'JsonRpcError(code=${error.code})';
+  }
+  return '${error.runtimeType}';
+}
+
+class _GuardedExpirer extends Expirer {
+  _GuardedExpirer({
+    required super.storage,
+    required super.context,
+    required super.version,
+    required super.fromJson,
+  });
+
+  late final Event<ExpirationEvent> _guardedOnExpire = _guardedAsyncEvent(
+    'onExpire',
+  );
+
+  @override
+  Event<ExpirationEvent> get onExpire => _guardedOnExpire;
+}
+
+class _GuardedHeartBeat extends HeartBeat {
+  _GuardedHeartBeat({required super.interval});
+
+  late final Event<EventArgs> _guardedOnPulse = _guardedAsyncEvent('onPulse');
+
+  @override
+  Event<EventArgs> get onPulse => _guardedOnPulse;
+}
+
 /// [Event] subclass that attaches an async error handler to any [Future]
 /// returned by an async subscriber without introducing a `runZonedGuarded`
 /// error-zone boundary.
@@ -495,24 +561,12 @@ class SafeDisconnectPairing extends Pairing {
 
   bool _isInitialized = false;
 
-  late final Event<PairingEvent> _guardedOnPairingDelete =
-      GuardedEvent<PairingEvent>(
-        onAsyncError: (Object error, StackTrace _) {
-          _logSuppressedListenerError(
-            eventName: 'onPairingDelete',
-            error: error,
-          );
-        },
+  late final Event<PairingEvent> _guardedOnPairingDelete = _guardedAsyncEvent(
+    'onPairingDelete',
       );
 
-  late final Event<PairingEvent> _guardedOnPairingExpire =
-      GuardedEvent<PairingEvent>(
-        onAsyncError: (Object error, StackTrace _) {
-          _logSuppressedListenerError(
-            eventName: 'onPairingExpire',
-            error: error,
-          );
-        },
+  late final Event<PairingEvent> _guardedOnPairingExpire = _guardedAsyncEvent(
+    'onPairingExpire',
       );
 
   @override
@@ -571,15 +625,6 @@ class SafeDisconnectPairing extends Pairing {
     _logger.fine(
       'Suppressed unawaited wc_pairingDelete sendRequest error for topic '
       '$topic (${_summarizeError(error)})',
-    );
-  }
-
-  void _logSuppressedListenerError({
-    required String eventName,
-    required Object error,
-  }) {
-    _logger.fine(
-      'Suppressed async $eventName listener error (${_summarizeError(error)})',
     );
   }
 
