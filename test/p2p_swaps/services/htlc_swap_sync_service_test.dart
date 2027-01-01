@@ -278,6 +278,81 @@ void main() {
       }
     });
 
+    test('does not start a second wakelock request while one is in '
+        'flight', () async {
+      final MockWsClient wsClient = MockWsClient();
+      final MockHtlcSwap incomingSwap = MockHtlcSwap();
+      final Completer<void> wakelock = Completer<void>();
+      int wakelockCalls = 0;
+      when(() => incomingSwap.direction).thenReturn(P2pSwapDirection.incoming);
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(true);
+      when(
+        () => swapRepository.getSwapsByState(any()),
+      ).thenAnswer((_) async => <HtlcSwap>[incomingSwap]);
+      handler = HtlcSwapSyncService(
+        swapRepository: swapRepository,
+        autoUnlockService: autoUnlockService,
+        zenon: zenon,
+        wakelockEnabler: () {
+          wakelockCalls += 1;
+          return wakelock.future;
+        },
+      )..start();
+      addTearDown(handler.stop);
+
+      for (int cycle = 0; cycle < 3; cycle++) {
+        await handler.syncNow();
+        await pumpEventQueue();
+      }
+      expect(wakelockCalls, 1);
+
+      // Once the pending request settles, the next cycle may ask again.
+      wakelock.complete();
+      await pumpEventQueue();
+      await handler.syncNow();
+      await pumpEventQueue();
+      expect(wakelockCalls, 2);
+    });
+
+    test('does not enable the wakelock when the active-swap query resolves '
+        'after stop', () async {
+      final MockWsClient wsClient = MockWsClient();
+      final MockHtlcSwap incomingSwap = MockHtlcSwap();
+      final Completer<void> queryStarted = Completer<void>();
+      final Completer<List<HtlcSwap>> activeSwaps = Completer<List<HtlcSwap>>();
+      int wakelockCalls = 0;
+      when(() => incomingSwap.direction).thenReturn(P2pSwapDirection.incoming);
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(true);
+      when(() => swapRepository.getSwapsByState(any())).thenAnswer((
+        Invocation invocation,
+      ) {
+        final List<P2pSwapState> states =
+            invocation.positionalArguments.single as List<P2pSwapState>;
+        if (states.length == 1) {
+          queryStarted.complete();
+          return activeSwaps.future;
+        }
+        return Future<List<HtlcSwap>>.value(<HtlcSwap>[incomingSwap]);
+      });
+      handler = HtlcSwapSyncService(
+        swapRepository: swapRepository,
+        autoUnlockService: autoUnlockService,
+        zenon: zenon,
+        wakelockEnabler: () async {
+          wakelockCalls += 1;
+        },
+      )..start();
+
+      await queryStarted.future.timeout(const Duration(seconds: 1));
+      await handler.stop().timeout(const Duration(seconds: 1));
+      activeSwaps.complete(<HtlcSwap>[incomingSwap]);
+      await pumpEventQueue();
+
+      expect(wakelockCalls, 0);
+    });
+
     test('does not log secret preimages on storage failure', () async {
       const String secretPreimage = 'sync-secret-preimage-abcdef012345';
       final MockWsClient wsClient = MockWsClient();
