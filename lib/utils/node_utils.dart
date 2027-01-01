@@ -9,7 +9,6 @@ import 'package:flutter/foundation.dart'
     show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
@@ -19,6 +18,7 @@ import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/wakelock_coordinator.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/coalescing_rpc_client.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
@@ -1097,7 +1097,7 @@ class NodeUtils {
     }
   }
 
-  /// Releases wake lock and stops the embedded full node whenever
+  /// Releases the node's wakelock and stops the embedded full node whenever
   /// [kEmbeddedNodeRunning] is `true`, regardless of [kCurrentNode].
   ///
   /// Set [isAppShutdown] to `true` only when closing the application window so
@@ -1107,8 +1107,7 @@ class NodeUtils {
     bool isAppShutdown = false,
     @visibleForTesting bool Function()? stopNode,
     @visibleForTesting Stream<dynamic>? embeddedStoppedStream,
-    @visibleForTesting Future<bool> Function()? isWakelockEnabled,
-    @visibleForTesting Future<void> Function()? disableWakelock,
+    WakelockCoordinator? wakelock,
     @visibleForTesting Duration stopTimeout = _defaultEmbeddedStopTimeout,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
@@ -1123,21 +1122,9 @@ class NodeUtils {
       return;
     }
 
-    // Release WakeLock
-    try {
-      final bool enabled =
-          await (isWakelockEnabled ?? () => WakelockPlus.enabled)();
-      if (enabled) {
-        unawaited((disableWakelock ?? WakelockPlus.disable)());
-      }
-    } on Object catch (error, stackTrace) {
-      Logger('NodeUtils').log(
-        Level.WARNING,
-        'closeEmbeddedNode: wakelock disable failed',
-        error,
-        stackTrace,
-      );
-    }
+    (wakelock ?? WakelockCoordinator.instance).release(
+      WakelockHolder.embeddedNode,
+    );
 
     final Completer<void>? existingPending = _embeddedNodeStopCompleter;
     if (existingPending != null && !existingPending.isCompleted) {
@@ -2179,8 +2166,7 @@ class NodeUtils {
     Future<NodeChainProbeResult> Function(String url)? probeNodeChainId,
     @visibleForTesting Future<bool> Function(String url)? establishConnection,
     @visibleForTesting Future<void> Function()? spawnEmbeddedNode,
-    @visibleForTesting Future<bool> Function()? isWakelockEnabled,
-    @visibleForTesting Future<void> Function()? enableWakelock,
+    @visibleForTesting WakelockCoordinator? wakelock,
     @visibleForTesting Duration? embeddedStopWaitTimeout,
   }) async {
     final PlatformCapabilities caps = capabilities ?? platformCapabilities;
@@ -2377,21 +2363,6 @@ class NodeUtils {
           );
         }
 
-        // Acquire WakeLock
-        try {
-          final bool wakelockOn =
-              await (isWakelockEnabled ?? () => WakelockPlus.enabled)();
-          if (!wakelockOn) {
-            unawaited((enableWakelock ?? WakelockPlus.enable)());
-          }
-        } on Object catch (error, stackTrace) {
-          Logger('NodeUtils').log(
-            Level.WARNING,
-            'setNode: wakelock enable failed',
-            error,
-            stackTrace,
-          );
-        }
         // Initialize local full node with bundled provenance manifest for
         // runtime SHA-256 verification before DynamicLibrary.open.
         if (spawnEmbeddedNode != null) {
@@ -2411,6 +2382,9 @@ class NodeUtils {
 
         kEmbeddedNodeRunning = true;
         kEmbeddedNodeChainId = targetChainId;
+        (wakelock ?? WakelockCoordinator.instance).acquire(
+          WakelockHolder.embeddedNode,
+        );
       }
     }
   }

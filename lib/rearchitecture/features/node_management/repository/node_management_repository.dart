@@ -5,7 +5,6 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive_ce/hive_ce.dart';
 import 'package:logging/logging.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node.dart';
 import 'package:zenon_syrius_wallet_flutter/embedded_node/embedded_node_storage.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
@@ -18,6 +17,7 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/p2p_swaps/se
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
+import 'package:zenon_syrius_wallet_flutter/services/wakelock_coordinator.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -219,8 +219,7 @@ final class DefaultNodeManagementRepository
     @visibleForTesting this._spawnEmbeddedNode,
     @visibleForTesting this._establishConnection,
     @visibleForTesting this._closeEmbeddedNode,
-    @visibleForTesting this._isWakelockEnabled,
-    @visibleForTesting this._enableWakelock,
+    @visibleForTesting this._wakelock,
     @visibleForTesting this._embeddedConnectionDelay,
     @visibleForTesting this._embeddedConnectTimeout,
     @visibleForTesting this._embeddedConnectPollInterval,
@@ -235,8 +234,7 @@ final class DefaultNodeManagementRepository
   final Future<void> Function()? _spawnEmbeddedNode;
   final Future<bool> Function(String url)? _establishConnection;
   final Future<void> Function()? _closeEmbeddedNode;
-  final Future<bool> Function()? _isWakelockEnabled;
-  final Future<void> Function()? _enableWakelock;
+  final WakelockCoordinator? _wakelock;
   final Duration? _embeddedConnectionDelay;
   final Duration? _embeddedConnectTimeout;
   final Duration? _embeddedConnectPollInterval;
@@ -388,21 +386,6 @@ final class DefaultNodeManagementRepository
     required int targetChainId,
     required Future<bool> Function(String url) establish,
   }) async {
-    try {
-      final bool wakelockOn =
-          await (_isWakelockEnabled ?? () => WakelockPlus.enabled)();
-      if (!wakelockOn) {
-        await (_enableWakelock ?? WakelockPlus.enable)();
-      }
-    } on Object catch (error, stackTrace) {
-      Logger('DefaultNodeManagementRepository').log(
-        Level.WARNING,
-        'connectToNode: wakelock enable failed',
-        error,
-        stackTrace,
-      );
-    }
-
     bool spawnedByThisAttempt = false;
     bool isConnectionEstablished = false;
     try {
@@ -413,6 +396,9 @@ final class DefaultNodeManagementRepository
       spawnedByThisAttempt = true;
       kEmbeddedNodeRunning = true;
       kEmbeddedNodeChainId = targetChainId;
+      (_wakelock ?? WakelockCoordinator.instance).acquire(
+        WakelockHolder.embeddedNode,
+      );
 
       if (_embeddedConnectionDelay != null && _embeddedConnectTimeout == null) {
         await Future<void>.delayed(_embeddedConnectionDelay);
@@ -646,7 +632,10 @@ final class DefaultNodeManagementRepository
   @override
   Future<void> stopEmbeddedNode() =>
       (_closeEmbeddedNode ??
-      () => NodeUtils.closeEmbeddedNode(capabilities: _caps))();
+      () => NodeUtils.closeEmbeddedNode(
+        capabilities: _caps,
+        wakelock: _wakelock,
+      ))();
 
   @override
   bool isEmbeddedNodeRunning() => kEmbeddedNodeRunning;
