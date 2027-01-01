@@ -43,7 +43,8 @@ class HtlcSwapSyncService {
     @visibleForTesting this._chainIdProvider,
     @visibleForTesting this._wipeGenerationProvider,
     @visibleForTesting this._idleBackstopInterval = _kIdleBackstopInterval,
-  });
+    @visibleForTesting Future<void> Function()? wakelockEnabler,
+  }) : _wakelockEnabler = wakelockEnabler ?? WakelockPlus.enable;
 
   final Logger _logger = Logger('HtlcSwapsHandler');
 
@@ -54,6 +55,7 @@ class HtlcSwapSyncService {
   final int? Function()? _chainIdProvider;
   final int Function(int chainId)? _wipeGenerationProvider;
   final Duration _idleBackstopInterval;
+  final Future<void> Function() _wakelockEnabler;
 
   bool _isRunning = false;
   Timer? _timer;
@@ -66,6 +68,7 @@ class HtlcSwapSyncService {
   int? _lastObservedRawChainId;
   int _lastObservedConnectionRevision = -1;
   bool _inInternalExpiryStore = false;
+  bool _wakelockEnableInFlight = false;
 
   /// Whether HTLC swap synchronization is currently active (running or
   /// awaiting event-driven swap wakeups).
@@ -244,7 +247,9 @@ class HtlcSwapSyncService {
         nextIsIdleBackstop = !chainIdUnknown;
         return;
       }
-      await _enableWakelockIfNeeded();
+      // Power management is best-effort. A slow or unavailable desktop portal
+      // must not delay block scanning, automatic unlock or stop().
+      unawaited(_enableWakelockIfNeeded(generation));
       if (wsClosed) {
         return;
       }
@@ -353,16 +358,25 @@ class HtlcSwapSyncService {
     });
   }
 
-  Future<void> _enableWakelockIfNeeded() async {
-    if (!platformCapabilities.isDesktop) {
+  Future<void> _enableWakelockIfNeeded(int generation) async {
+    if (!_isRunning ||
+        generation != _lifecycleGeneration ||
+        !platformCapabilities.isDesktop ||
+        _wakelockEnableInFlight) {
       return;
     }
-    if (await hasActiveIncomingSwaps()) {
-      try {
-        await WakelockPlus.enable();
-      } on Object catch (e, stackTrace) {
-        _logger.log(Level.WARNING, '_enableWakelockIfNeeded', e, stackTrace);
+    _wakelockEnableInFlight = true;
+    try {
+      final bool hasActiveIncoming = await hasActiveIncomingSwaps();
+      if (hasActiveIncoming &&
+          _isRunning &&
+          generation == _lifecycleGeneration) {
+        await _wakelockEnabler();
       }
+    } on Object catch (e, stackTrace) {
+      _logger.log(Level.WARNING, '_enableWakelockIfNeeded', e, stackTrace);
+    } finally {
+      _wakelockEnableInFlight = false;
     }
   }
 

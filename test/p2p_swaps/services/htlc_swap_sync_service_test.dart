@@ -216,6 +216,68 @@ void main() {
       expect(candidates, <HtlcSwap>[incomingSwap]);
     });
 
+    test('a stalled desktop wakelock does not block sync or stop', () async {
+      final MockWsClient wsClient = MockWsClient();
+      final MockLedgerApi ledgerApi = MockLedgerApi();
+      final MockHtlcSwap incomingSwap = MockHtlcSwap();
+      final Completer<void> wakelock = Completer<void>();
+      final Completer<void> wakelockStarted = Completer<void>();
+      int wakelockCalls = 0;
+      when(() => incomingSwap.direction).thenReturn(P2pSwapDirection.incoming);
+      when(() => incomingSwap.preimage).thenReturn('preimage');
+      when(() => zenon.wsClient).thenReturn(wsClient);
+      when(wsClient.isClosed).thenReturn(false);
+      when(() => zenon.ledger).thenReturn(ledgerApi);
+      when(
+        () => ledgerApi.getFrontierAccountBlock(htlcAddress),
+      ).thenAnswer((_) async => null);
+      when(() => swapRepository.getLastCheckedHtlcBlockHeight()).thenAnswer(
+        (_) async => 0,
+      );
+      when(() => swapRepository.getSwapsByState(any())).thenAnswer((
+        Invocation invocation,
+      ) {
+        final List<P2pSwapState> states =
+            invocation.positionalArguments.single as List<P2pSwapState>;
+        if (states.length == 2 &&
+            !states.contains(P2pSwapState.reclaimable)) {
+          return Future<List<HtlcSwap>>.value(<HtlcSwap>[]);
+        }
+        return Future<List<HtlcSwap>>.value(<HtlcSwap>[incomingSwap]);
+      });
+      when(() => autoUnlockService.unlockNext(any())).thenAnswer((_) async {});
+      handler = HtlcSwapSyncService(
+        swapRepository: swapRepository,
+        autoUnlockService: autoUnlockService,
+        zenon: zenon,
+        wakelockEnabler: () {
+          wakelockCalls += 1;
+          wakelockStarted.complete();
+          return wakelock.future;
+        },
+      );
+
+      try {
+        handler.start();
+        await wakelockStarted.future.timeout(const Duration(seconds: 1));
+        await handler.stop().timeout(const Duration(seconds: 1));
+
+        expect(wakelockCalls, 1);
+        final Iterable<HtlcSwap> candidates =
+            verify(
+                  () => autoUnlockService.unlockNext(captureAny()),
+                ).captured.single
+                as Iterable<HtlcSwap>;
+        expect(candidates, <HtlcSwap>[incomingSwap]);
+      } finally {
+        if (!wakelock.isCompleted) {
+          wakelock.complete();
+        }
+        // Also drain the old blocking implementation after the red control.
+        await handler.stop();
+      }
+    });
+
     test('does not log secret preimages on storage failure', () async {
       const String secretPreimage = 'sync-secret-preimage-abcdef012345';
       final MockWsClient wsClient = MockWsClient();
