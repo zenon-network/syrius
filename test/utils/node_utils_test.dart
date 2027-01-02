@@ -2446,6 +2446,12 @@ void main() {
         await coalescing!.sendRequest('stats.networkInfo', const <dynamic>[]);
         expect(coalescing.cacheSize, 1);
 
+        int nodeConnectedEvents = 0;
+        final StreamSubscription<void> nodeConnected = NodeUtils
+            .nodeConnectedStream
+            .listen((_) => nodeConnectedEvents++);
+        addTearDown(nodeConnected.cancel);
+
         // Trigger WS connected callback (mirrors SDK auto-reconnect).
         expect(registeredCallback, isNotNull);
         registeredCallback!(broadcaster.stream);
@@ -2455,6 +2461,8 @@ void main() {
         expect(coalescing.cacheSize, 0);
         // 2. Momentum/account-block listener was attached BEFORE sweep ran.
         expect(listenerActiveDuringSweep, isTrue);
+        // Failed requests can be retried without waiting for the sweep.
+        expect(nodeConnectedEvents, 1);
 
         sweepGate.complete(<String, dynamic>{
           'count': 0,

@@ -55,6 +55,16 @@ abstract class InfiniteListBloc<T>
         );
       }
     });
+    listenToNodeConnected(() {
+      if (isClosed ||
+          _walletResetDormant ||
+          _isLoading.value ||
+          _activeFirstPageRequestId == 0 ||
+          state.status != InfiniteListStatus.failure) {
+        return;
+      }
+      add(InfiniteListRefreshRequested(address: _activeAddress));
+    });
     on<InfiniteListRequested>(
       _onInfiniteListRequested,
       transformer: throttleDroppable(kThrottleDuration),

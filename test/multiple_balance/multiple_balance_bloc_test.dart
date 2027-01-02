@@ -7,6 +7,7 @@ import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/failure_exception.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/zts_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
@@ -224,6 +225,37 @@ void main() {
         );
       },
     );
+    test('retries failed balances once a node connects, and leaves loaded '
+        'balances alone', () async {
+      final List<String?> previousAddresses = List<String?>.of(
+        kDefaultAddressList,
+      );
+      kDefaultAddressList = <String?>[testAddress];
+      addTearDown(() => kDefaultAddressList = previousAddresses);
+      int fetchCount = 0;
+      when(() => mockLedger.getAccountInfoByAddress(any())).thenAnswer((
+        _,
+      ) async {
+        fetchCount++;
+        if (fetchCount == 1) {
+          throw Exception('No connection to the full node');
+        }
+        return accountInfo;
+      });
+      bloc.add(MultipleBalanceFetch(addresses: <String>[testAddress]));
+      await pumpEventQueue();
+      expect(bloc.state.status, MultipleBalanceStatus.failure);
+
+      NodeUtils.notifyNodeConnectedForTesting();
+      await pumpEventQueue();
+      expect(bloc.state.status, MultipleBalanceStatus.success);
+      expect(bloc.state.data, <String, AccountInfo>{testAddress: accountInfo});
+      expect(fetchCount, 2);
+
+      NodeUtils.notifyNodeConnectedForTesting();
+      await pumpEventQueue();
+      expect(fetchCount, 2);
+    });
     test('wallet reset suppresses WebSocket refreshes until a non-empty '
         'balance fetch', () async {
       final Zenon? previousZenon = zenon;
