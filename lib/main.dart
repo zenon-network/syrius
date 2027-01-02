@@ -297,6 +297,10 @@ Future<void> main() async {
     await Future.wait<void>(<Future<void>>[
       hostWindowInitFuture,
       _loadDefaultCommunityNodes(),
+      clearLeftoverIosKeychainItems(
+        capabilities: capabilities,
+        walletDirectory: znnPaths.wallet,
+      ),
       () async {
         if (sharedPrefsService == null) {
           sharedPrefsService = await sl.getAsync<SharedPrefsService>();
