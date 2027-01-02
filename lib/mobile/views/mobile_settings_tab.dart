@@ -305,7 +305,10 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       return;
     }
 
-    final String? password = await _promptForWalletPassword(context);
+    final String? password = await showMaterialDialog<String>(
+      context: context,
+      builder: (_) => const _MobileBiometricPasswordDialog(),
+    );
     if (!mounted || password == null || password.isEmpty) {
       return;
     }
@@ -343,61 +346,6 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       if (mounted) {
         setState(() => _biometricBusy = false);
       }
-    }
-  }
-
-  Future<String?> _promptForWalletPassword(BuildContext context) async {
-    final TextEditingController controller = TextEditingController();
-    final SyriusThemeTokens tokens = context.syriusTheme;
-    try {
-      return await showMaterialDialog<String>(
-        context: context,
-        builder: (BuildContext dialogContext) {
-          return AlertDialog(
-            backgroundColor: tokens.surface,
-            title: Text(
-              context.l10n.biometricUnlock,
-              style: TextStyle(color: tokens.textPrimary, fontSize: 16),
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    context.l10n.enterPasswordToEnableBiometrics,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: tokens.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  PasswordInputField(
-                    controller: controller,
-                    hintText: context.l10n.password,
-                    onSubmitted: (_) =>
-                        Navigator.of(dialogContext).pop(controller.text),
-                  ),
-                ],
-              ),
-            ),
-            actions: <Widget>[
-              SyriusGhostButton(
-                label: context.l10n.cancel,
-                onPressed: () => Navigator.of(dialogContext).pop(),
-              ),
-              SyriusGradientButton(
-                label: context.l10n.confirm,
-                height: 36,
-                onPressed: () =>
-                    Navigator.of(dialogContext).pop(controller.text),
-              ),
-            ],
-          );
-        },
-      );
-    } finally {
-      controller.dispose();
     }
   }
 
@@ -2905,6 +2853,72 @@ class _MobileChangePasswordViewState extends State<_MobileChangePasswordView> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Asks for the wallet password before enrolling biometric unlock.
+///
+/// Owns its controller so the field stays usable until the dialog's closing
+/// animation has finished.
+class _MobileBiometricPasswordDialog extends StatefulWidget {
+  const _MobileBiometricPasswordDialog();
+
+  @override
+  State<_MobileBiometricPasswordDialog> createState() =>
+      _MobileBiometricPasswordDialogState();
+}
+
+class _MobileBiometricPasswordDialogState
+    extends State<_MobileBiometricPasswordDialog> {
+  final TextEditingController _passwordController = TextEditingController();
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.of(context).pop(_passwordController.text);
+
+  @override
+  Widget build(BuildContext context) {
+    final SyriusThemeTokens tokens = context.syriusTheme;
+    return AlertDialog(
+      backgroundColor: tokens.surface,
+      title: Text(
+        context.l10n.biometricUnlock,
+        style: TextStyle(color: tokens.textPrimary, fontSize: 16),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              context.l10n.enterPasswordToEnableBiometrics,
+              style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            PasswordInputField(
+              controller: _passwordController,
+              hintText: context.l10n.password,
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        SyriusGhostButton(
+          label: context.l10n.cancel,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        SyriusGradientButton(
+          label: context.l10n.confirm,
+          height: 36,
+          onPressed: _submit,
+        ),
+      ],
     );
   }
 }
