@@ -157,6 +157,7 @@ class _FakeSharedPrefsService extends SharedPrefsService {
 class _FakeMobileAuthService implements MobileAuthService {
   bool available = true;
   bool enabled = false;
+  String? enrolledPassword;
 
   @override
   Future<BiometricAuthResult> authenticateAndRetrievePassword({
@@ -178,6 +179,7 @@ class _FakeMobileAuthService implements MobileAuthService {
     required String password,
     required String localizedReason,
   }) async {
+    enrolledPassword = password;
     enabled = true;
     return true;
   }
@@ -1602,6 +1604,72 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(tester.widget<SwitchListTile>(bioFinder).value, isFalse);
+      },
+    );
+
+    testWidgets(
+      'MobileSettingsTab biometric password prompt closes cleanly when '
+      'cancelled, dismissed, or confirmed',
+      (WidgetTester tester) async {
+        sharedPrefsService = _FakeSharedPrefsService();
+        final _FakeMobileAuthService authService = _FakeMobileAuthService();
+
+        await pumpMobileShell(
+          tester,
+          viewport: const Size(393, 852),
+          initialTabIndex: 3,
+          authService: authService,
+        );
+        await tester.pumpAndSettle();
+
+        final Finder bioFinder = find.byKey(
+          const Key('mobile_settings_biometric_switch'),
+        );
+        final Finder dialogFinder = find.byType(AlertDialog);
+        final Finder fieldFinder = find.descendant(
+          of: dialogFinder,
+          matching: find.byType(TextField),
+        );
+
+        Future<void> openPromptAndType(String password) async {
+          await tester.ensureVisible(bioFinder);
+          await tester.pumpAndSettle();
+          await tester.tap(bioFinder);
+          await tester.pumpAndSettle();
+          expect(dialogFinder, findsOneWidget);
+          await tester.enterText(fieldFinder, password);
+          await tester.pump();
+        }
+
+        // The password field stays mounted while the dialog animates out, so
+        // settling after each close surfaces any use of a disposed controller.
+        Future<void> expectPromptClosedCleanly() async {
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(dialogFinder, findsNothing);
+        }
+
+        await openPromptAndType('cancelled-pass');
+        await tester.tap(
+          find.descendant(of: dialogFinder, matching: find.text('Cancel')),
+        );
+        await expectPromptClosedCleanly();
+
+        await openPromptAndType('dismissed-pass');
+        await tester.tapAt(const Offset(5, 5));
+        await expectPromptClosedCleanly();
+
+        expect(authService.enrolledPassword, isNull);
+        expect(tester.widget<SwitchListTile>(bioFinder).value, isFalse);
+
+        await openPromptAndType('confirmed-pass');
+        await tester.tap(
+          find.descendant(of: dialogFinder, matching: find.text('Confirm')),
+        );
+        await expectPromptClosedCleanly();
+
+        expect(authService.enrolledPassword, 'confirmed-pass');
+        expect(tester.widget<SwitchListTile>(bioFinder).value, isTrue);
       },
     );
 
