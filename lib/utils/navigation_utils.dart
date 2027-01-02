@@ -6,15 +6,18 @@ import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notification
 
 /// Utilities for external URL launching and imperative route navigation.
 class NavigationUtils {
-  /// Launches [url] in the system browser, prepending `https://` if no HTTP
-  /// scheme is present, and records an error notification on failure.
+  /// Launches [url] in the user's default browser, prepending `https://` if no
+  /// HTTP scheme is present, and records an error notification on failure.
+  ///
+  /// Mobile platforms would otherwise open web links in a browser view inside
+  /// the app.
   static Future<void> openUrl(String url) async {
     final String normalizedUrl = RegExp('^http').hasMatch(url)
         ? url
         : 'https://$url';
     final Uri uri = Uri.parse(normalizedUrl);
     if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
     } else {
       await sl.get<NotificationsBloc>().addNotification(
             WalletNotification(
