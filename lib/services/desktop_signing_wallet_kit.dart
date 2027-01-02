@@ -276,15 +276,8 @@ class DesktopSigningWalletKit extends ReownWalletKit {
       if (_closed) {
         return;
       }
-      core.events.setQueryParams(<String, String>{
-        'projectId': core.projectId,
-        'st': 'events_sdk',
-        'sv': ReownCoreUtils.coreSdkVersion(packageVersion),
-      });
-      await core.events.sendStoredEvents();
-      if (_closed) {
-        return;
-      }
+      // ReownWalletKit.init also sends saved usage reports here. Syrius leaves
+      // that out on purpose; see DisabledReownEvents.
       await reOwnSign.init();
       if (_closed) {
         return;

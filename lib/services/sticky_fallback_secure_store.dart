@@ -14,8 +14,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
 import 'package:mutex/mutex.dart';
 import 'package:reown_core/crypto/crypto.dart';
-import 'package:reown_core/events/events.dart';
-import 'package:reown_core/events/events_tracker.dart';
 import 'package:reown_core/heartbit/heartbeat.dart';
 import 'package:reown_core/pairing/expirer.dart';
 import 'package:reown_core/pairing/json_rpc_history.dart';
@@ -34,6 +32,7 @@ import 'package:reown_core/store/shared_prefs_store.dart';
 import 'package:reown_core/verify/verify.dart';
 import 'package:reown_core/verify/verify_store.dart';
 import 'package:reown_walletkit/reown_walletkit.dart' show Event, EventArgs;
+import 'package:zenon_syrius_wallet_flutter/services/disabled_reown_events.dart';
 import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_store.dart';
 
 /// Creates a [ReownCore] instance configured with [StickyFallbackSecureStore],
@@ -45,6 +44,8 @@ import 'package:zenon_syrius_wallet_flutter/services/encrypted_wallet_connect_st
 /// [StickyFallbackSecureStore]'s fallback store are rebound to [coreStorage] so
 /// no WalletConnect session metadata or key material touches unencrypted
 /// `SharedPreferences`.
+///
+/// Reown's usage reports are always turned off; see [DisabledReownEvents].
 ReownCore createDesktopReownCore({
   required String projectId,
   bool memoryStore = false,
@@ -72,16 +73,6 @@ ReownCore createDesktopReownCore({
         version: StoreVersions.VERSION_EXPIRER,
         fromJson: (dynamic value) => value as int,
       )
-      ..events = Events(
-        core: core,
-        httpClient: httpClient,
-        eventsTracker: EventsTracker(
-          storage: coreStorage,
-          context: StoreVersions.CONTEXT_EVENTS_TRACKER,
-          version: StoreVersions.VERSION_EVENTS_TRACKER,
-          fromJson: (dynamic value) => value as List<String>,
-        ),
-      )
       ..verify = Verify(
         core: core,
         httpClient: httpClient,
@@ -99,6 +90,7 @@ ReownCore createDesktopReownCore({
         fromJson: (dynamic value) => value as List<String>,
       );
   }
+  core.events = DisabledReownEvents(storage: core.storage);
 
   final Expirer resolvedExpirer = core.expirer as Expirer;
   core.expirer = _GuardedExpirer(

@@ -135,17 +135,11 @@ void main() {
     () async {
       await kit.init();
       await kit.init();
-      expect(order, <String>['core', 'events', 'sign']);
+      expect(order, <String>['core', 'sign']);
       expect(paymentCalls, 0);
       expect(() => kit.pay, throwsUnsupportedError);
       verify(() => core.start()).called(1);
-      verify(
-        () => events.setQueryParams(<String, String>{
-          'projectId': 'synthetic-project-id',
-          'st': 'events_sdk',
-          'sv': ReownCoreUtils.coreSdkVersion(packageVersion),
-        }),
-      ).called(1);
+      verifyZeroInteractions(events);
       verify(() => sign.init()).called(1);
     },
   );
