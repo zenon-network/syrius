@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
+import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/onboarding/widgets/compact_onboarding_helpers.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -384,9 +385,9 @@ class _ViewState extends State<_View> {
       final String existingName = existingWallet.displayName;
       setState(() {
         _isExtractingMnemonic = false;
-        _passwordErrorText = context.l10n.walletAlreadyOnThisComputer(
-          existingName,
-        );
+        _passwordErrorText = platformCapabilities.isMobile
+            ? context.l10n.walletAlreadyOnThisDevice(existingName)
+            : context.l10n.walletAlreadyOnThisComputer(existingName);
       });
       return;
     }

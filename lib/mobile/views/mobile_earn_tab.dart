@@ -252,7 +252,9 @@ class _MobileEarnTabState extends State<MobileEarnTab> {
         _provideOrCreate<PillarsBloc>(
           widget.pillarsBloc,
           (_) =>
-              PillarsBloc(zenon: zenon!)
+              // Load every pillar at once: the APR estimate needs network
+              // totals, and search and sorting only cover loaded pillars.
+              PillarsBloc(zenon: zenon!, pageSize: rpcMaxPageSize)
                 ..add(const InfiniteListRefreshRequested()),
         ),
         _provideOrCreate<UncollectedPillarRewardsBloc>(

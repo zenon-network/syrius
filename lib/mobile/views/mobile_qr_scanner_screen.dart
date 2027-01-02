@@ -255,7 +255,7 @@ class _MobileQrScannerScreenState extends State<MobileQrScannerScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${error.errorCode}',
+              error.errorCode.localizedMessage(context.l10n),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12.5, color: tokens.textSecondary),
             ),

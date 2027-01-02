@@ -2,6 +2,7 @@ import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:logging/logging.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_connect_uri_utils.dart';
 
@@ -34,13 +35,12 @@ class WalletConnectPairBloc
       isWindows: event.isWindows,
     );
     if (extractedUri == null) {
-      const FormatException error = FormatException(
-        'Invalid WalletConnect URI',
-      );
       emit(
         state.copyWith(
           status: WalletConnectPairStatus.failure,
-          error: error,
+          error: LocalizedSyriusException(
+            SyriusErrorCode.invalidWalletConnectLink,
+          ),
           errorCount: state.errorCount + 1,
         ),
       );

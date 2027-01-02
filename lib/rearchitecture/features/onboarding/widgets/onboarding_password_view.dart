@@ -246,12 +246,12 @@ class _OnboardingPasswordViewState extends State<OnboardingPasswordView> {
                       ),
                       const SizedBox(height: 22),
                       Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: <Widget>[
                           SyriusPillButton(
                             label: context.l10n.goBack,
                             onPressed: _popBack,
                           ),
-                          const Spacer(),
                           const SizedBox(width: 8),
                           Flexible(
                             child: SyriusGradientButton(

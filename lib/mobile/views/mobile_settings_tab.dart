@@ -862,6 +862,11 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     final String shortCommit = gitCommitHash.length > 8
         ? gitCommitHash.substring(0, 8)
         : gitCommitHash;
+    // Both are empty in builds made without the SYRIUS_GIT_* defines.
+    final String commitSummary = <String>[
+      shortCommit,
+      gitCommitDate,
+    ].where((String part) => part.isNotEmpty).join(' · ');
     final List<MapEntry<String, String>> communityLinks =
         <MapEntry<String, String>>[
           MapEntry<String, String>(context.l10n.zenonNetwork, kWebsite),
@@ -1007,38 +1012,42 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: SyriusSegmentedControl<int>(
-                        key: const Key(
-                          'mobile_settings_auto_erase_attempts_control',
-                        ),
-                        compact: true,
-                        selected: _autoEraseEnabled
-                            ? _autoEraseLimit.toInt()
-                            : 0,
-                        onChanged: _autoEraseBusy
-                            ? (_) {}
-                            : (int value) {
-                                if (value <= 0) {
-                                  unawaited(_toggleAutoErase(false));
-                                } else {
-                                  unawaited(
-                                    _updateAutoEraseAttemptLimit(value),
-                                  );
-                                }
-                              },
-                        options: <SyriusSegmentOption<int>>[
-                          SyriusSegmentOption<int>(
-                            value: 0,
-                            label: context.l10n.off,
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SyriusSegmentedControl<int>(
+                          key: const Key(
+                            'mobile_settings_auto_erase_attempts_control',
                           ),
-                          for (final int attempts in _kAutoEraseAttemptOptions)
+                          compact: true,
+                          selected: _autoEraseEnabled
+                              ? _autoEraseLimit.toInt()
+                              : 0,
+                          onChanged: _autoEraseBusy
+                              ? (_) {}
+                              : (int value) {
+                                  if (value <= 0) {
+                                    unawaited(_toggleAutoErase(false));
+                                  } else {
+                                    unawaited(
+                                      _updateAutoEraseAttemptLimit(value),
+                                    );
+                                  }
+                                },
+                          options: <SyriusSegmentOption<int>>[
                             SyriusSegmentOption<int>(
-                              value: attempts,
-                              label: '$attempts',
+                              value: 0,
+                              label: context.l10n.off,
                             ),
-                        ],
+                            for (final int attempts
+                                in _kAutoEraseAttemptOptions)
+                              SyriusSegmentOption<int>(
+                                value: attempts,
+                                label: '$attempts',
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1447,17 +1456,19 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
                             color: tokens.textSecondary,
                           ),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '$shortCommit · $gitCommitDate',
-                          key: const Key('mobile_about_commit_text'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tokens.monoStyle(
-                            fontSize: 11.5,
-                            color: tokens.textMuted,
+                        if (commitSummary.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Text(
+                            commitSummary,
+                            key: const Key('mobile_about_commit_text'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: tokens.monoStyle(
+                              fontSize: 11.5,
+                              color: tokens.textMuted,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -1494,7 +1505,8 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
                           SyriusKeyValueRow(
-                            label: 'OS',
+                            label: context.l10n.operatingSystem,
+                            labelWidth: 130,
                             value: Text(
                               Platform.operatingSystem,
                               style: tokens.monoStyle(
@@ -1504,7 +1516,8 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
                             ),
                           ),
                           SyriusKeyValueRow(
-                            label: 'Build',
+                            label: context.l10n.osVersion,
+                            labelWidth: 130,
                             value: Text(
                               Platform.operatingSystemVersion,
                               maxLines: 2,
@@ -1676,7 +1689,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       subtitle: subtitle != null
           ? Text(
               subtitle,
-              maxLines: 1,
+              maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: tokens.monoStyle(fontSize: 11.5, color: tokens.textMuted),
             )

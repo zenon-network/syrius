@@ -922,6 +922,34 @@ void main() {
     );
 
     testWidgets(
+      'OnboardingPasswordView gives Confirm password all the space next to '
+      'Go back on a phone',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _buildDesktopApp(
+            OnboardingPasswordView(
+              currentLevel: 2,
+              numLevels: 3,
+              onConfirmed: (_) {},
+            ),
+          ),
+        );
+
+        final Rect goBack = tester.getRect(
+          find.widgetWithText(SyriusPillButton, 'Go back'),
+        );
+        final Rect confirm = tester.getRect(
+          find.byKey(const Key('onboarding_password_confirm_button')),
+        );
+        expect(confirm.left - goBack.right, 8);
+      },
+    );
+
+    testWidgets(
       'OnboardingPasswordView rejects case-insensitive duplicate and invalid '
       'wallet names (C1)',
       (WidgetTester tester) async {

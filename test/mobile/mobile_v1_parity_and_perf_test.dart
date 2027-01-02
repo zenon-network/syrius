@@ -1478,6 +1478,19 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(attemptsCtrl, findsOneWidget);
+        // Auto-erase lines up with the auto-lock control below it.
+        final Finder autoLockCtrl = find.byKey(
+          const Key('mobile_settings_auto_lock_control'),
+        );
+        await tester.scrollUntilVisible(
+          autoLockCtrl,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(
+          tester.getTopLeft(attemptsCtrl).dx,
+          tester.getTopLeft(autoLockCtrl).dx,
+        );
 
         // Contacts & Delete cache tiles
         final Finder contactsTile = find.byKey(
@@ -1542,6 +1555,12 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(find.text('Syrius $kWalletVersion'), findsOneWidget);
+        // Tests run without the SYRIUS_GIT_* defines, so there is no commit to
+        // show and no stray separator either.
+        expect(
+          find.byKey(const Key('mobile_about_commit_text')),
+          findsNothing,
+        );
         final Finder licencesTile = find.byKey(
           const Key('mobile_settings_licences_tile'),
         );

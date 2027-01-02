@@ -839,7 +839,7 @@ class _SettingsCameraScannerPageState
               Icon(Icons.videocam_off_outlined, size: 32, color: tokens.error),
               const SizedBox(height: 12),
               Text(
-                '${error.errorCode}',
+                error.errorCode.localizedMessage(errorContext.l10n),
                 style: TextStyle(fontSize: 13, color: tokens.textPrimary),
               ),
             ],

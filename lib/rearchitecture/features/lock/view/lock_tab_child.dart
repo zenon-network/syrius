@@ -1145,9 +1145,11 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
 
     final List<InlineSpan> spans;
     if (hasError && isIncorrectPassword) {
-      final String fullMessage = context.l10n.incorrectPasswordTriesLeftRemoved(
-        remainingAttempts,
-      );
+      final String fullMessage = platformCapabilities.isMobile
+          ? context.l10n.incorrectPasswordTriesLeftRemovedFromDevice(
+              remainingAttempts,
+            )
+          : context.l10n.incorrectPasswordTriesLeftRemoved(remainingAttempts);
       final String boldPrefix = '${context.l10n.incorrectPassword}.';
       if (fullMessage.startsWith(boldPrefix)) {
         spans = <InlineSpan>[
@@ -1423,6 +1425,13 @@ class _ViewState extends State<_View> with SingleTickerProviderStateMixin {
     switch (state.status) {
       case WalletUnlockStatus.success:
         _passwordController.clear();
+        // An earlier failed attempt no longer matters once unlocked.
+        unawaited(
+          NotificationUtils.dismissErrorNotification(<String>{
+            context.l10n.incorrectPassword,
+            context.l10n.unlockFailed,
+          }),
+        );
       case WalletUnlockStatus.rekeyRequired:
         if (state.rekeyCurrentPasswordRequired) {
           setState(() {
