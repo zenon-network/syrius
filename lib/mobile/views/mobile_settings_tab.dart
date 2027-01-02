@@ -1498,6 +1498,25 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
                   const SyriusDivider(),
                   _buildNavTile(
                     tokens,
+                    key: const Key('mobile_settings_privacy_policy_tile'),
+                    icon: Icons.privacy_tip_outlined,
+                    title: context.l10n.privacyPolicy,
+                    onTap: () => unawaited(
+                      NavigationUtils.openUrl(kPrivacyPolicyLink),
+                    ),
+                  ),
+                  const SyriusDivider(),
+                  _buildNavTile(
+                    tokens,
+                    key: const Key('mobile_settings_support_tile'),
+                    icon: Icons.help_outline_rounded,
+                    title: context.l10n.support,
+                    onTap: () =>
+                        unawaited(NavigationUtils.openUrl(kSupportLink)),
+                  ),
+                  const SyriusDivider(),
+                  _buildNavTile(
+                    tokens,
                     key: const Key('mobile_settings_licences_tile'),
                     icon: Icons.description_outlined,
                     title: context.l10n.licences,

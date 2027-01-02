@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:bloc_test/bloc_test.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall, MethodChannel;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
@@ -1795,6 +1796,41 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(licencesTile, findsOneWidget);
+
+        // Privacy policy + Support open the Syrius website.
+        const MethodChannel urlLauncher = MethodChannel(
+          'plugins.flutter.io/url_launcher',
+        );
+        final List<Object?> openedUrls = <Object?>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          urlLauncher,
+          (MethodCall call) async {
+            if (call.method == 'launch') {
+              openedUrls.add((call.arguments as Map<Object?, Object?>)['url']);
+            }
+            return true;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            urlLauncher,
+            null,
+          ),
+        );
+        for (final String tileKey in <String>[
+          'mobile_settings_privacy_policy_tile',
+          'mobile_settings_support_tile',
+        ]) {
+          final Finder tile = find.byKey(Key(tileKey));
+          await tester.ensureVisible(tile);
+          await tester.pumpAndSettle();
+          await tester.tap(tile);
+          await tester.pumpAndSettle();
+        }
+        expect(openedUrls, <String>[
+          'https://syriuswallet.com/privacy',
+          'https://syriuswallet.com/support',
+        ]);
       },
     );
 
