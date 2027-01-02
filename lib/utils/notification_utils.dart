@@ -74,7 +74,9 @@ class NotificationUtils {
         !titles.contains(active?.title)) {
       return;
     }
-    await sl<NotificationsBloc>().clearNotification();
+    // Tied to the checked banner, so a newer one that is still queued stays.
+    final NotificationsBloc bloc = sl<NotificationsBloc>();
+    await bloc.dismissNotification(revision: bloc.state.revision);
   }
 
   /// Returns the currently active notification banner, if any.

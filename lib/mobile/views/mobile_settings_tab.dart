@@ -439,7 +439,21 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     }
   }
 
-  Future<void> _toggleAutoErase(bool enabled) async {
+  Future<void> _toggleAutoErase(bool enabled) => _saveAutoErase(
+    enabled: enabled,
+    limit: _autoEraseLimit > 0 ? _autoEraseLimit : kAutoEraseNumAttemptsDefault,
+  );
+
+  Future<void> _updateAutoEraseAttemptLimit(int attempts) async {
+    if (attempts > 0) {
+      await _saveAutoErase(enabled: true, limit: attempts.toDouble());
+    }
+  }
+
+  Future<void> _saveAutoErase({
+    required bool enabled,
+    required double limit,
+  }) async {
     if (_autoEraseBusy) {
       return;
     }
@@ -448,30 +462,50 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     final Object? previousStoredLimit = sharedPrefsService?.get(
       kAutoEraseNumAttemptsKey,
     );
-    final double threshold = _autoEraseLimit > 0
-        ? _autoEraseLimit
-        : kAutoEraseNumAttemptsDefault;
+    final bool isFirstChoice =
+        sharedPrefsService?.get(kAutoEraseEnabledKey) is! bool;
     setState(() {
       _autoEraseChoice = enabled;
+      _autoEraseLimit = limit;
       _autoEraseBusy = true;
     });
+    bool firstChoiceWritten = false;
     bool limitWritten = false;
     try {
+      if (isFirstChoice) {
+        // Save the first choice before the limit: a stored limit without a
+        // choice counts as "on", so a save that stops halfway must not leave
+        // one behind.
+        await sharedPrefsService?.put(kAutoEraseEnabledKey, enabled);
+        firstChoiceWritten = true;
+      }
       // Match desktop SettingsSecurityBloc persistence semantics: never write 0
       // to kAutoEraseNumAttemptsKey so older releases cannot interpret Off as
       // an immediate-erase threshold on downgrade.
       if (enabled ||
           previousStoredLimit is! num ||
-          previousStoredLimit.toDouble() != threshold) {
-        await sharedPrefsService?.put(kAutoEraseNumAttemptsKey, threshold);
+          previousStoredLimit.toDouble() != limit) {
+        await sharedPrefsService?.put(kAutoEraseNumAttemptsKey, limit);
         limitWritten = true;
       }
-      await sharedPrefsService?.put(kAutoEraseEnabledKey, enabled);
-      kAutoEraseWalletLimit = threshold;
+      if (!isFirstChoice) {
+        await sharedPrefsService?.put(kAutoEraseEnabledKey, enabled);
+      }
+      kAutoEraseWalletLimit = limit;
       kAutoEraseWalletEnabled = enabled;
-      _autoEraseLimit = threshold;
     } on Object catch (error) {
+      // If a rollback fails too, keep globals and UI aligned with what is
+      // stored.
+      bool? resolvedChoice = previousChoice;
       double resolvedLimit = previousLimit;
+      if (firstChoiceWritten) {
+        try {
+          await sharedPrefsService?.put(kAutoEraseEnabledKey, null);
+        } on Object {
+          resolvedChoice = enabled;
+          kAutoEraseWalletEnabled = enabled;
+        }
+      }
       if (limitWritten && sharedPrefsService != null) {
         try {
           await sharedPrefsService!.put(
@@ -479,68 +513,13 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
             previousStoredLimit,
           );
         } on Object {
-          resolvedLimit = threshold;
-          kAutoEraseWalletLimit = threshold;
+          resolvedLimit = limit;
+          kAutoEraseWalletLimit = limit;
         }
       }
       if (mounted) {
         setState(() {
-          _autoEraseChoice = previousChoice;
-          _autoEraseLimit = resolvedLimit;
-        });
-        unawaited(
-          NotificationUtils.sendNotificationError(
-            error,
-            context.l10n.errorConfirmingAutoEraseLimit,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _autoEraseBusy = false);
-      }
-    }
-  }
-
-  Future<void> _updateAutoEraseAttemptLimit(int attempts) async {
-    if (_autoEraseBusy || attempts <= 0) {
-      return;
-    }
-    final bool? previousChoice = _autoEraseChoice;
-    final double previousLimit = _autoEraseLimit;
-    final Object? previousStoredLimit = sharedPrefsService?.get(
-      kAutoEraseNumAttemptsKey,
-    );
-    final double nextLimit = attempts.toDouble();
-    setState(() {
-      _autoEraseChoice = true;
-      _autoEraseLimit = nextLimit;
-      _autoEraseBusy = true;
-    });
-    bool limitWritten = false;
-    try {
-      await sharedPrefsService?.put(kAutoEraseNumAttemptsKey, nextLimit);
-      limitWritten = true;
-      await sharedPrefsService?.put(kAutoEraseEnabledKey, true);
-      kAutoEraseWalletLimit = nextLimit;
-      kAutoEraseWalletEnabled = true;
-    } on Object catch (error) {
-      double resolvedLimit = previousLimit;
-      if (limitWritten && sharedPrefsService != null) {
-        try {
-          await sharedPrefsService!.put(
-            kAutoEraseNumAttemptsKey,
-            previousStoredLimit,
-          );
-        } on Object {
-          // Rollback failed; keep globals and UI aligned with persisted limit.
-          resolvedLimit = nextLimit;
-          kAutoEraseWalletLimit = nextLimit;
-        }
-      }
-      if (mounted) {
-        setState(() {
-          _autoEraseChoice = previousChoice;
+          _autoEraseChoice = resolvedChoice;
           _autoEraseLimit = resolvedLimit;
         });
         unawaited(
