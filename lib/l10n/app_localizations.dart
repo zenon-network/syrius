@@ -4473,6 +4473,12 @@ abstract class AppLocalizations {
   /// **'The previous unlock attempt did not finish. Please try again.'**
   String get previousUnlockAttemptDidNotFinish;
 
+  /// No description provided for @privacyPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy policy'**
+  String get privacyPolicy;
+
   /// No description provided for @privacyScreen.
   ///
   /// In en, this message translates to:
@@ -5685,6 +5691,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Supply'**
   String get supply;
+
+  /// No description provided for @support.
+  ///
+  /// In en, this message translates to:
+  /// **'Support'**
+  String get support;
 
   /// No description provided for @swap.
   ///

@@ -209,6 +209,13 @@ const int kNotificationsResultLimit = 100;
 /// Maximum total notification records stored in Hive.
 const int kNotificationsEntriesLimit = 10000;
 
+// Syrius website links
+/// Syrius privacy policy URL, which Apple requires the app to link to.
+const String kPrivacyPolicyLink = 'https://syriuswallet.com/privacy';
+
+/// Syrius support page URL.
+const String kSupportLink = 'https://syriuswallet.com/support';
+
 // Community links
 /// Official Zenon Network website URL.
 const String kWebsite = 'https://zenon.network';

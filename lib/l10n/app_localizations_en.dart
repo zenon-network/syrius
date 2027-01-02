@@ -2649,6 +2649,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'The previous unlock attempt did not finish. Please try again.';
 
   @override
+  String get privacyPolicy => 'Privacy policy';
+
+  @override
   String get privacyScreen => 'Privacy screen';
 
   @override
@@ -3368,6 +3371,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get supply => 'Supply';
+
+  @override
+  String get support => 'Support';
 
   @override
   String get swap => 'Swap';

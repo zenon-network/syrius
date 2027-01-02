@@ -1,4 +1,5 @@
 export 'host_window_service.dart';
+export 'ios_keychain_cleanup.dart';
 export 'mobile_auth_service.dart';
 export 'mobile_device_integrity_service.dart';
 export 'mobile_lifecycle_policy.dart';
