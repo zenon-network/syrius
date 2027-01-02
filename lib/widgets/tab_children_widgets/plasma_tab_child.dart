@@ -339,12 +339,16 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                               ),
                               if (!_otherAddressesExpanded) ...<Widget>[
                                 const SizedBox(height: 10),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: <Widget>[
-                                    Flexible(
-                                      child: Text.rich(
+                                SizedBox(
+                                  width: double.infinity,
+                                  // Moves the estimate to its own line when
+                                  // both texts do not fit side by side.
+                                  child: Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    children: <Widget>[
+                                      Text.rich(
                                         TextSpan(
                                           children: <InlineSpan>[
                                             TextSpan(
@@ -369,23 +373,19 @@ class _PlasmaTabChildState extends State<PlasmaTabChild> {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
+                                      Text(
                                         context.l10n.enoughForAboutSends(
                                           sendsEst,
                                         ),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        textAlign: TextAlign.end,
                                         style: TextStyle(
                                           fontSize: 13,
                                           color: tokens.textSecondary,
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ],
                             ],

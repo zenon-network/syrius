@@ -70,12 +70,15 @@ AccountBlock _buildPendingReceiveBlock({
   required String fromAddress,
   required String toAddress,
   required BigInt amount,
+  String hash =
+      '00000000000000000000000000000000000000000000000000000000000000ab',
+  bool confirmed = true,
 }) {
   return AccountBlock.fromJson(<String, dynamic>{
     'version': 1,
     'chainIdentifier': 1,
     'blockType': 2,
-    'hash': '00000000000000000000000000000000000000000000000000000000000000ab',
+    'hash': hash,
     'previousHash': emptyHash.toString(),
     'height': 1,
     'momentumAcknowledged': <String, dynamic>{
@@ -98,12 +101,15 @@ AccountBlock _buildPendingReceiveBlock({
     'publicKey': '',
     'signature': '',
     'token': kZnnCoin.toJson(),
-    'confirmationDetail': <String, dynamic>{
-      'numConfirmations': 2,
-      'momentumHeight': 3281900,
-      'momentumHash': emptyHash.toString(),
-      'momentumTimestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 120,
-    },
+    'confirmationDetail': confirmed
+        ? <String, dynamic>{
+            'numConfirmations': 2,
+            'momentumHeight': 3281900,
+            'momentumHash': emptyHash.toString(),
+            'momentumTimestamp':
+                DateTime.now().millisecondsSinceEpoch ~/ 1000 - 120,
+          }
+        : null,
   });
 }
 
@@ -419,6 +425,93 @@ void main() {
           txTracker.dispose();
           fiatService.dispose();
         }
+      },
+    );
+
+    testWidgets(
+      'DashboardTabChild shows Pending instead of an age until a sent payment '
+      'is confirmed',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 950);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final MultipleBalanceBloc balanceBloc = MultipleBalanceBloc(
+          zenon: mockZenon,
+        )..add(const MultipleBalanceFetch(addresses: <String>[selfAddress]));
+        addTearDown(balanceBloc.close);
+        final InfiniteListState<AccountBlock> activity =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[
+                _buildPendingReceiveBlock(
+                  fromAddress: selfAddress,
+                  toAddress: counterpartyAddress,
+                  amount: BigInt.from(3 * oneZnn),
+                  hash: 'cd'.padLeft(64, '0'),
+                  confirmed: false,
+                ),
+                _buildPendingReceiveBlock(
+                  fromAddress: selfAddress,
+                  toAddress: counterpartyAddress,
+                  amount: BigInt.from(2 * oneZnn),
+                ),
+              ],
+              hasReachedMax: true,
+            );
+        final _MockLatestTransactionsBloc latestBloc =
+            _MockLatestTransactionsBloc();
+        when(() => latestBloc.state).thenReturn(activity);
+        when(
+          () => latestBloc.isLoadingMoreListenable,
+        ).thenReturn(ValueNotifier<bool>(false));
+        whenListen<InfiniteListState<AccountBlock>>(
+          latestBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: activity,
+        );
+        final _MockPendingTransactionsBloc pendingBloc =
+            _MockPendingTransactionsBloc();
+        const InfiniteListState<AccountBlock> emptyList =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[],
+              hasReachedMax: true,
+            );
+        when(() => pendingBloc.state).thenReturn(emptyList);
+        whenListen<InfiniteListState<AccountBlock>>(
+          pendingBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: emptyList,
+        );
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: <SingleChildWidget>[
+              ChangeNotifierProvider<AppUiPreferencesNotifier>(
+                create: (_) => AppUiPreferencesNotifier(),
+              ),
+              Provider<ShellNavigationController>(
+                create: (_) => ShellNavigationController(),
+              ),
+              ChangeNotifierProvider<SelectedAddressNotifier>(
+                create: (_) => SelectedAddressNotifier(),
+              ),
+              BlocProvider<MultipleBalanceBloc>.value(value: balanceBloc),
+              BlocProvider<LatestTransactionsBloc>.value(value: latestBloc),
+              BlocProvider<PendingTransactionsBloc>.value(value: pendingBloc),
+            ],
+            child: _wrapThemed(
+              const DashboardTabChild(),
+              theme: AppTheme.darkTheme,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Pending'), findsOneWidget);
+        expect(find.text('2 min'), findsOneWidget);
+        expect(find.textContaining(RegExp(r'^\d+ d$')), findsNothing);
       },
     );
 

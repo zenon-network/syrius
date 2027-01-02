@@ -492,6 +492,33 @@ void main() {
     }
 
     testWidgets(
+      'PlasmaTabChild moves the sends estimate to its own line when it does '
+      'not fit beside the fused amount',
+      (WidgetTester tester) async {
+        await pumpPlasmaTab(
+          tester,
+          cancelPlasmaBlocBuilder: () => CancelPlasmaBloc(
+            accountBlockUtils: mockAccountBlockUtils,
+            zenon: mockZenon,
+            zenonAddressUtils: mockAddressUtils,
+          ),
+        );
+
+        final Rect bar = tester.getRect(find.byType(SyriusPlasmaBar));
+        final Rect fused = tester.getRect(
+          find.textContaining('30 QSR', findRichText: true).first,
+        );
+        final Rect estimate = tester.getRect(
+          find.textContaining('Enough for about'),
+        );
+        expect(fused.left, bar.left);
+        expect(estimate.left, bar.left);
+        expect(estimate.top, greaterThanOrEqualTo(fused.bottom));
+        expect(estimate.width, greaterThan(bar.width / 2));
+      },
+    );
+
+    testWidgets(
       'PlasmaTabChild batch cancel emits confirmation notification with '
       'cancel summary details',
       (WidgetTester tester) async {

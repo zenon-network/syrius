@@ -84,10 +84,9 @@ class _SettingsCollapsibleCardState extends State<_SettingsCollapsibleCard> {
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               child: Row(
                 children: <Widget>[
-                  Flexible(
+                  Expanded(
                     flex: 3,
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         Flexible(
                           child: Text(
@@ -132,9 +131,8 @@ class _SettingsCollapsibleCardState extends State<_SettingsCollapsibleCard> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                  ] else
-                    const Spacer(),
+                  ],
+                  const SizedBox(width: 8),
                   Icon(
                     expanded
                         ? Icons.keyboard_arrow_down

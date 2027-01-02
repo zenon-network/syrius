@@ -4479,6 +4479,34 @@ void main() {
       expect(outcome, isTrue);
     });
 
+    testWidgets('vote bar draws each vote at full height and by its share', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrapApp(
+          const Center(
+            child: SyriusVoteBreakdownBar(
+              yesCount: 6,
+              noCount: 3,
+              abstainCount: 1,
+              width: 100,
+            ),
+          ),
+        ),
+      );
+
+      final Finder segments = find.descendant(
+        of: find.byType(SyriusVoteBreakdownBar),
+        matching: find.byWidgetPredicate(
+          (Widget w) => w is ColoredBox && w.child == null,
+        ),
+      );
+      expect(
+        List<Size>.generate(3, (int i) => tester.getSize(segments.at(i))),
+        const <Size>[Size(60, 6), Size(30, 6), Size(10, 6)],
+      );
+    });
+
     testWidgets('new design kit controls render cleanly in dark and light', (
       WidgetTester tester,
     ) async {

@@ -772,6 +772,50 @@ void main() {
     );
 
     testWidgets(
+      'MainAppContainer starts the node sync status polling when it opens '
+      'straight from onboarding',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final BenchmarkAppHarness harness = await BenchmarkAppHarness.create(
+          fixtures: fixtures,
+          syntheticLatency: Duration.zero,
+          useZeroUnreceived: true,
+        );
+
+        final bool prevWalletInit = kWalletInitCompleted;
+        try {
+          kWalletInitCompleted = true;
+          await tester.pumpWidget(
+            harness.buildShellApp(
+              home: const MainAppContainer(redirectedFromWalletSuccess: true),
+            ),
+          );
+          await harness.pumpUntilRpcSettled(
+            tester,
+            step: const Duration(milliseconds: 50),
+            maxSteps: 10,
+          );
+
+          final NodeSyncStatusState syncState = tester
+              .element(find.byType(DashboardTabChild))
+              .read<NodeSyncStatusCubit>()
+              .state;
+          expect(syncState.status, TimerStatus.success);
+          expect(syncState.data?.first, SyncState.syncDone);
+        } finally {
+          kWalletInitCompleted = prevWalletInit;
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 500));
+          await harness.dispose();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      },
+    );
+
+    testWidgets(
       'TransferTabChild preserves lookalike dismissal on cursor movement '
       'and resets only when trimmed recipient text changes',
       (WidgetTester tester) async {
