@@ -1558,6 +1558,7 @@
   "off": "Off",
   "offReceiveEachTransactionByHand": "Off: receive each transaction by hand",
   "offline": "Offline",
+  "offUntilWalletIsBackedUp": "Off until this wallet is backed up",
   "oldest": "Oldest",
   "on": "On",
   "onByDefaultWalletDeletedAfterLimit": "On by default. The wallet file is deleted after the limit. Back up the seed first.",

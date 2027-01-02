@@ -1421,6 +1421,96 @@ void main() {
 
   group('PR 2 — Settings, Node, WalletConnect & Shared Viewport Polish', () {
     testWidgets(
+      'MobileSettingsTab keeps auto-erase off until the wallet is backed up',
+      (WidgetTester tester) async {
+        final bool? previousEnabled = kAutoEraseWalletEnabled;
+        final double? previousLimit = kAutoEraseWalletLimit;
+        addTearDown(() {
+          kAutoEraseWalletEnabled = previousEnabled;
+          kAutoEraseWalletLimit = previousLimit;
+        });
+        kAutoEraseWalletEnabled = null;
+        kAutoEraseWalletLimit = null;
+        final WalletBackupStore store = WalletBackupStore(
+          walletPathProvider: () => '/wallets/unbacked',
+        );
+        await store.markCreatedUnbacked();
+        final WalletBackupStatusCubit backupCubit = WalletBackupStatusCubit(
+          store: store,
+          derivedAddressesProvider: () => const <String>[],
+        );
+        addTearDown(backupCubit.close);
+        final AppUiPreferencesNotifier prefs = AppUiPreferencesNotifier(
+          loadImmediately: false,
+        );
+        addTearDown(prefs.dispose);
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        addTearDown(themeNotifier.dispose);
+        final TextScalingNotifier scaleNotifier = TextScalingNotifier();
+        addTearDown(scaleNotifier.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileSettingsTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onChangeAutoLockTime: () async {},
+                mobileAuthService: _FakeMobileAuthService(),
+                mobilePrivacyScreenService: MobilePrivacyScreenService(
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                  applyNativeFlag: ({required bool enabled}) async {},
+                ),
+                listWalletFiles: () async => const <WalletFileEntry>[],
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<WalletBackupStatusCubit>.value(value: backupCubit),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: prefs,
+              ),
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: scaleNotifier,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder autoErase = find.byKey(
+          const Key('mobile_settings_auto_erase_switch'),
+        );
+        bool isOn() => tester.widget<SwitchListTile>(autoErase).value;
+        await tester.scrollUntilVisible(
+          autoErase,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(isOn(), isFalse);
+        expect(find.text('Off until this wallet is backed up'), findsOneWidget);
+
+        await backupCubit.markBackedUp();
+        await tester.pumpAndSettle();
+        expect(isOn(), isTrue);
+        expect(
+          find.text('Erase after 3 failed password attempts'),
+          findsOneWidget,
+        );
+        expect(sharedPrefsService!.get(kAutoEraseEnabledKey), isNull);
+
+        await tester.tap(autoErase);
+        await tester.pumpAndSettle();
+        expect(isOn(), isFalse);
+        expect(find.text('Off until this wallet is backed up'), findsNothing);
+        expect(sharedPrefsService!.get(kAutoEraseEnabledKey), isFalse);
+      },
+    );
+
+    testWidgets(
       'MobileSettingsTab exposes Display controls, Auto-erase picker, Contacts '
       'tile, Delete cache, and About details/licences',
       (WidgetTester tester) async {

@@ -6,8 +6,10 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_security/settings_security.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
@@ -68,6 +70,25 @@ void main() {
         errorTitles.add(title);
       },
     );
+
+    test('starts with auto-erase off for a wallet that is not backed up', () {
+      final SharedPrefsService? previousPrefs = sharedPrefsService;
+      addTearDown(() => sharedPrefsService = previousPrefs);
+      sharedPrefsService = prefs;
+      final String? previousPath = kWalletPath;
+      addTearDown(() => kWalletPath = previousPath);
+      kWalletPath = '/tmp/unbacked_wallet';
+      kAutoEraseWalletEnabled = null;
+      when(
+        () => prefs.get(walletBackupStatusStorageKey(kWalletPath)!),
+      ).thenReturn('{"isBackedUp":false}');
+
+      final SettingsSecurityBloc bloc = SettingsSecurityBloc(
+        prefsService: prefs,
+      );
+      addTearDown(bloc.close);
+      expect(bloc.state.autoEraseAttempts, 0);
+    });
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
       'updates and persists auto-lock interval',

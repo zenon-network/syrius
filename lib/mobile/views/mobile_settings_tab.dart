@@ -122,7 +122,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
   bool _biometricEnabled = false;
   bool _biometricBusy = false;
   bool _privacyEnabled = kMobilePrivacyScreenDefaultValue;
-  bool _autoEraseEnabled = true;
+
+  /// The user's auto-erase choice, or `null` while the default applies.
+  bool? _autoEraseChoice;
   bool _autoEraseBusy = false;
   double _autoEraseLimit = kAutoEraseNumAttemptsDefault;
   bool _autoReceiveEnabled = kAutoReceiveDefaultValue;
@@ -257,9 +259,9 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
         : ((kAutoEraseWalletLimit != null && kAutoEraseWalletLimit! > 0)
               ? kAutoEraseWalletLimit!
               : kAutoEraseNumAttemptsDefault);
-    _autoEraseEnabled = storedEnabled is bool
+    _autoEraseChoice = storedEnabled is bool
         ? storedEnabled
-        : (kAutoEraseWalletEnabled ?? (_autoEraseLimit > 0));
+        : kAutoEraseWalletEnabled;
   }
 
   Future<void> _loadBiometricState() async {
@@ -441,7 +443,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     if (_autoEraseBusy) {
       return;
     }
-    final bool previousEnabled = _autoEraseEnabled;
+    final bool? previousChoice = _autoEraseChoice;
     final double previousLimit = _autoEraseLimit;
     final Object? previousStoredLimit = sharedPrefsService?.get(
       kAutoEraseNumAttemptsKey,
@@ -450,7 +452,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
         ? _autoEraseLimit
         : kAutoEraseNumAttemptsDefault;
     setState(() {
-      _autoEraseEnabled = enabled;
+      _autoEraseChoice = enabled;
       _autoEraseBusy = true;
     });
     bool limitWritten = false;
@@ -483,7 +485,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       }
       if (mounted) {
         setState(() {
-          _autoEraseEnabled = previousEnabled;
+          _autoEraseChoice = previousChoice;
           _autoEraseLimit = resolvedLimit;
         });
         unawaited(
@@ -504,14 +506,14 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     if (_autoEraseBusy || attempts <= 0) {
       return;
     }
-    final bool previousEnabled = _autoEraseEnabled;
+    final bool? previousChoice = _autoEraseChoice;
     final double previousLimit = _autoEraseLimit;
     final Object? previousStoredLimit = sharedPrefsService?.get(
       kAutoEraseNumAttemptsKey,
     );
     final double nextLimit = attempts.toDouble();
     setState(() {
-      _autoEraseEnabled = true;
+      _autoEraseChoice = true;
       _autoEraseLimit = nextLimit;
       _autoEraseBusy = true;
     });
@@ -538,7 +540,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
       }
       if (mounted) {
         setState(() {
-          _autoEraseEnabled = previousEnabled;
+          _autoEraseChoice = previousChoice;
           _autoEraseLimit = resolvedLimit;
         });
         unawaited(
@@ -987,70 +989,7 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
                         unawaited(_togglePrivacyScreen(val)),
                   ),
                   const SyriusDivider(),
-                  SwitchListTile(
-                    key: const Key('mobile_settings_auto_erase_switch'),
-                    value: _autoEraseEnabled,
-                    title: Text(
-                      context.l10n.autoEraseWallet,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                    subtitle: Text(
-                      _autoEraseEnabled
-                          ? context.l10n.eraseAfterFailedPasswordAttempts(
-                              _autoEraseLimit.toInt(),
-                            )
-                          : context.l10n.off,
-                      style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
-                    ),
-                    onChanged: _autoEraseBusy
-                        ? null
-                        : (bool val) => unawaited(_toggleAutoErase(val)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: SyriusSegmentedControl<int>(
-                          key: const Key(
-                            'mobile_settings_auto_erase_attempts_control',
-                          ),
-                          compact: true,
-                          selected: _autoEraseEnabled
-                              ? _autoEraseLimit.toInt()
-                              : 0,
-                          onChanged: _autoEraseBusy
-                              ? (_) {}
-                              : (int value) {
-                                  if (value <= 0) {
-                                    unawaited(_toggleAutoErase(false));
-                                  } else {
-                                    unawaited(
-                                      _updateAutoEraseAttemptLimit(value),
-                                    );
-                                  }
-                                },
-                          options: <SyriusSegmentOption<int>>[
-                            SyriusSegmentOption<int>(
-                              value: 0,
-                              label: context.l10n.off,
-                            ),
-                            for (final int attempts
-                                in _kAutoEraseAttemptOptions)
-                              SyriusSegmentOption<int>(
-                                value: attempts,
-                                label: '$attempts',
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+                  _buildAutoEraseControls(context, tokens),
                   const SyriusDivider(),
                   Padding(
                     padding: const EdgeInsets.symmetric(
@@ -1608,13 +1547,30 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
     );
   }
 
+  /// Rebuilds [builder] whenever the active wallet's backup status changes.
+  Widget _buildWithBackupStatus(
+    BuildContext context,
+    Widget Function({required bool isBackedUp}) builder,
+  ) {
+    final WalletBackupStatusCubit? cubit = _resolveBackupCubit(context);
+    if (cubit == null) {
+      return builder(
+        isBackedUp: (widget.backupStore ?? WalletBackupStore())
+            .isBackedUpSync(),
+      );
+    }
+    return BlocBuilder<WalletBackupStatusCubit, WalletBackupStatusState>(
+      bloc: cubit,
+      builder: (_, WalletBackupStatusState state) =>
+          builder(isBackedUp: state.isBackedUp),
+    );
+  }
+
   Widget _buildSecuritySectionHeader(
     BuildContext context,
     SyriusThemeTokens tokens,
   ) {
-    final WalletBackupStatusCubit? cubit = _resolveBackupCubit(context);
-
-    Widget buildHeader({required bool isBackedUp}) {
+    return _buildWithBackupStatus(context, ({required bool isBackedUp}) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Row(
@@ -1643,20 +1599,78 @@ class _MobileSettingsTabState extends State<MobileSettingsTab> {
           ],
         ),
       );
-    }
+    });
+  }
 
-    if (cubit == null) {
-      final bool isBackedUp = (widget.backupStore ?? WalletBackupStore())
-          .isBackedUpSync();
-      return buildHeader(isBackedUp: isBackedUp);
-    }
-
-    return BlocBuilder<WalletBackupStatusCubit, WalletBackupStatusState>(
-      bloc: cubit,
-      builder: (BuildContext context, WalletBackupStatusState state) {
-        return buildHeader(isBackedUp: state.isBackedUp);
-      },
-    );
+  Widget _buildAutoEraseControls(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+  ) {
+    return _buildWithBackupStatus(context, ({required bool isBackedUp}) {
+      final bool isEnabled = _autoEraseChoice ?? isBackedUp;
+      return Column(
+        children: <Widget>[
+          SwitchListTile(
+            key: const Key('mobile_settings_auto_erase_switch'),
+            value: isEnabled,
+            title: Text(
+              context.l10n.autoEraseWallet,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: tokens.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              isEnabled
+                  ? context.l10n.eraseAfterFailedPasswordAttempts(
+                      _autoEraseLimit.toInt(),
+                    )
+                  : (_autoEraseChoice == null
+                        ? context.l10n.offUntilWalletIsBackedUp
+                        : context.l10n.off),
+              style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+            ),
+            onChanged: _autoEraseBusy
+                ? null
+                : (bool val) => unawaited(_toggleAutoErase(val)),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SyriusSegmentedControl<int>(
+                  key: const Key(
+                    'mobile_settings_auto_erase_attempts_control',
+                  ),
+                  compact: true,
+                  selected: isEnabled ? _autoEraseLimit.toInt() : 0,
+                  onChanged: _autoEraseBusy
+                      ? (_) {}
+                      : (int value) {
+                          if (value <= 0) {
+                            unawaited(_toggleAutoErase(false));
+                          } else {
+                            unawaited(_updateAutoEraseAttemptLimit(value));
+                          }
+                        },
+                  options: <SyriusSegmentOption<int>>[
+                    SyriusSegmentOption<int>(value: 0, label: context.l10n.off),
+                    for (final int attempts in _kAutoEraseAttemptOptions)
+                      SyriusSegmentOption<int>(
+                        value: attempts,
+                        label: '$attempts',
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    });
   }
 
   Widget _buildNavTile(

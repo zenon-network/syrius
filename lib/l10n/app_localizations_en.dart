@@ -2420,6 +2420,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get offline => 'Offline';
 
   @override
+  String get offUntilWalletIsBackedUp => 'Off until this wallet is backed up';
+
+  @override
   String get oldest => 'Oldest';
 
   @override

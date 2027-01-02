@@ -11,6 +11,7 @@ import 'package:hex/hex.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/effective_auto_erase_limit.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
@@ -48,10 +49,7 @@ class SettingsSecurityBloc
            kAutoLockWalletMinutes ??
            kAutoLockWalletDefaultIntervalMinutes,
        _committedAutoEraseAttempts =
-           initialAutoEraseAttempts ??
-           (kAutoEraseWalletEnabled == false
-               ? 0.0
-               : (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault)),
+           initialAutoEraseAttempts ?? effectiveAutoEraseLimit().toDouble(),
        super(
          SettingsSecurityState(
            autoLockMinutes:
@@ -59,10 +57,7 @@ class SettingsSecurityBloc
                kAutoLockWalletMinutes ??
                kAutoLockWalletDefaultIntervalMinutes,
            autoEraseAttempts:
-               initialAutoEraseAttempts ??
-               (kAutoEraseWalletEnabled == false
-                   ? 0.0
-                   : (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault)),
+               initialAutoEraseAttempts ?? effectiveAutoEraseLimit().toDouble(),
          ),
        ) {
     on<SettingsSecurityAutoLockChanged>(_onAutoLockChanged);

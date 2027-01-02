@@ -4047,6 +4047,12 @@ abstract class AppLocalizations {
   /// **'Offline'**
   String get offline;
 
+  /// No description provided for @offUntilWalletIsBackedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Off until this wallet is backed up'**
+  String get offUntilWalletIsBackedUp;
+
   /// No description provided for @oldest.
   ///
   /// In en, this message translates to:

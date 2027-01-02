@@ -1377,7 +1377,6 @@ void main() {
           onFetchBalances: () {},
           sendErrorNotification: (_, _) async {},
           clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
           prefsService: fakePrefs,
         );
         addTearDown(bloc.close);
@@ -1471,7 +1470,6 @@ void main() {
         onFetchBalances: () {},
         sendErrorNotification: (_, _) async {},
         clearBiometricCredential: () async {},
-        clearWalletBackupStatus: () async {},
         prefsService: fakePrefs,
       );
       addTearDown(bloc.close);
@@ -1646,7 +1644,6 @@ void main() {
           notifications.add((error, title));
         },
         clearBiometricCredential: () async {},
-        clearWalletBackupStatus: () async {},
         prefsService: fakePrefs,
       );
       addTearDown(bloc.close);
@@ -1835,7 +1832,6 @@ void main() {
         onFetchBalances: () {},
         sendErrorNotification: (_, _) async {},
         clearBiometricCredential: () async {},
-        clearWalletBackupStatus: () async {},
         prefsService: fakePrefs,
       );
       addTearDown(bloc.close);
@@ -1913,7 +1909,6 @@ void main() {
         onFetchBalances: () {},
         sendErrorNotification: (_, _) async {},
         clearBiometricCredential: () async {},
-        clearWalletBackupStatus: () async {},
         prefsService: fakePrefs,
       );
       addTearDown(bloc.close);
@@ -1957,7 +1952,6 @@ void main() {
         onFetchBalances: () {},
         sendErrorNotification: (_, _) async {},
         clearBiometricCredential: () async {},
-        clearWalletBackupStatus: () async {},
         prefsService: fakePrefs,
       );
       addTearDown(blocB.close);
@@ -2184,7 +2178,6 @@ void main() {
             );
           },
           clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
           prefsService: fakePrefs,
         );
         addTearDown(bloc.close);
@@ -2253,7 +2246,6 @@ void main() {
           onFetchBalances: () {},
           sendErrorNotification: (_, _) async {},
           clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
           prefsService: fakePrefs,
         );
         addTearDown(bloc.close);
@@ -2408,7 +2400,6 @@ void main() {
 
       String activeWallet = walletA;
       int biometricCleared = 0;
-      int backupCleared = 0;
       final WalletUnlockBloc bloc = WalletUnlockBloc(
         afterUnlockCallback: (_) async {},
         afterInitCallback: () {},
@@ -2416,7 +2407,6 @@ void main() {
         selectWalletPath: (String nextPath) async => activeWallet = nextPath,
         getAutoEraseWalletLimit: () => 3,
         clearBiometricCredential: () async => biometricCleared += 1,
-        clearWalletBackupStatus: () async => backupCleared += 1,
         prefsService: fakePrefs,
       );
       addTearDown(bloc.close);
@@ -2447,7 +2437,6 @@ void main() {
         ),
       );
       expect(biometricCleared, 1);
-      expect(backupCleared, 1);
     });
 
     test('WalletUnlockBloc aborts cleanly without emitting success or running '

@@ -692,8 +692,8 @@ void main() {
     );
 
     test(
-      'WalletUnlockBloc clears backup status on autoEraseTriggered but NOT on '
-      'stale biometric password failure',
+      'WalletUnlockBloc keeps backup status until the wallet is erased, so an '
+      'interrupted auto-erase still applies after a restart',
       () async {
         const String walletPath = '/tmp/auto_erase_wallet';
         final WalletBackupStore store = WalletBackupStore(
@@ -762,7 +762,9 @@ void main() {
         );
         expect(store.read(), isNotNull);
 
-        // Second manual failure (2 of 2) triggers auto-erase and clears backup.
+        // Second manual failure (2 of 2) triggers auto-erase. The record must
+        // stay until SplashBloc has deleted the wallet file: without it a
+        // backed-up wallet could count as unbacked, which turns auto-erase off.
         bloc.add(
           WalletUnlockSubmitted(
             password: 'wrong2',
@@ -781,7 +783,7 @@ void main() {
             ),
           ),
         );
-        expect(store.read(), isNull);
+        expect(store.read(), isNotNull);
       },
     );
 
