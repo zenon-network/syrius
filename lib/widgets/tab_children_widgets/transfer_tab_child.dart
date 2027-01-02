@@ -683,10 +683,11 @@ class _TransferTabChildState extends State<TransferTabChild> {
     VoidCallback? onDismissAnyway,
   }) {
     final AccountBlock? dustBlock = _findRecentDustFrom(context, typed);
-    final String dustWhen = dustBlock != null
-        ? _formatDurationAgo(context, dustBlock.confirmationTimestampMs)
+    final int dustTsMs = dustBlock?.confirmationTimestampMs ?? 0;
+    final String dustWhen = dustTsMs > 0
+        ? _formatDurationAgo(context, dustTsMs)
         : '';
-    final String dustSuffix = dustBlock != null
+    final String dustSuffix = dustTsMs > 0
         ? ' ${context.l10n.dustTransferArrivedAgo(dustWhen)}'
         : '';
 
@@ -827,7 +828,7 @@ class _TransferTabChildState extends State<TransferTabChild> {
           ? BigInt.from(10).pow(decimals - 2)
           : BigInt.one;
       if (info.amount > BigInt.zero && info.amount <= dustCeiling) {
-        return info;
+        return info.confirmationTimestampMs > 0 ? info : block;
       }
     }
     return null;
@@ -4345,10 +4346,10 @@ class _ToReceiveCardState extends State<_ToReceiveCard> {
       decimals,
     );
     final String amt = hideBalances ? '•••• $symbol' : '$formatted $symbol';
-    final String timeAgo = _TransferTabChildState._formatRelativeTime(
-      context,
-      block.confirmationTimestampMs,
-    );
+    final int tsMs = block.confirmationTimestampMs;
+    final String timeAgo = tsMs > 0
+        ? _TransferTabChildState._formatRelativeTime(context, tsMs)
+        : context.l10n.pending;
     final bool isReceiving =
         _receivingHashes.isNotEmpty &&
         _receivingHashes.contains(block.hash.toString());
@@ -4380,6 +4381,8 @@ class _ToReceiveCardState extends State<_ToReceiveCard> {
             width: 60,
             child: Text(
               timeAgo,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.right,
               style: tokens.monoStyle(fontSize: 12, color: tokens.textMuted),
             ),

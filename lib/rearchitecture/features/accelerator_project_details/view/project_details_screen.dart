@@ -416,27 +416,33 @@ class _ViewState extends State<_View> {
             onPressed: () => Navigator.of(context).pop(),
           ),
           const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              project.name,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: tokens.textPrimary,
-              ),
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    project.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                if (showYourVoteBadge)
+                  SyriusStatusBadge(
+                    label: context.l10n.yourVote,
+                    tone: SyriusBadgeTone.warning,
+                    icon: Icons.how_to_vote_outlined,
+                  )
+                else
+                  _buildStatusBadge(context, project.status),
+              ],
             ),
           ),
           const SizedBox(width: 10),
-          if (showYourVoteBadge)
-            SyriusStatusBadge(
-              label: context.l10n.yourVote,
-              tone: SyriusBadgeTone.warning,
-              icon: Icons.how_to_vote_outlined,
-            )
-          else
-            _buildStatusBadge(context, project.status),
-          const Spacer(),
           if (project.url.isNotEmpty) ...<Widget>[
             SyriusGhostButton(
               label: context.l10n.article,

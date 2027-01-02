@@ -639,43 +639,48 @@ class _RunRowState extends State<_RunRow> {
               children: <Widget>[
                 Icon(iconData, size: 15, color: iconColor),
                 const SizedBox(width: 10),
-                Flexible(
-                  child: Text.rich(
-                    overflow: TextOverflow.ellipsis,
-                    TextSpan(
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: tokens.textSecondary,
-                      ),
-                      children: <InlineSpan>[
-                        TextSpan(
-                          text:
-                              (first.title ?? '').trim().isEmpty
-                                  ? context.l10n.blockPublished
-                                  : first.title!,
-                        ),
-                        TextSpan(
-                          text: ' × ${entries.length}',
-                          style: tokens.monoStyle(
-                            fontSize: 12.5,
-                            color: tokens.textSecondary,
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      Flexible(
+                        child: Text.rich(
+                          overflow: TextOverflow.ellipsis,
+                          TextSpan(
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: tokens.textSecondary,
+                            ),
+                            children: <InlineSpan>[
+                              TextSpan(
+                                text: (first.title ?? '').trim().isEmpty
+                                    ? context.l10n.blockPublished
+                                    : first.title!,
+                              ),
+                              TextSpan(
+                                text: ' × ${entries.length}',
+                                style: tokens.monoStyle(
+                                  fontSize: 12.5,
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 4),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 200),
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 14,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 4),
-                AnimatedRotation(
-                  turns: _expanded ? 0.5 : 0,
-                  duration: const Duration(milliseconds: 200),
-                  child: Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: tokens.textMuted,
-                  ),
-                ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Text(
                   _relativeTime(first.timestamp),
                   style: tokens.monoStyle(

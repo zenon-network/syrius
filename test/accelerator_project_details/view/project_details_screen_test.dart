@@ -149,6 +149,29 @@ void main() {
       },
     );
 
+    testWidgets('keeps the header actions at the right edge', (
+      WidgetTester tester,
+    ) async {
+      final Project project = _project(projectId, owner);
+      kSelectedAddress = visitor.toString();
+      when(
+        () => refreshProjectBloc.state,
+      ).thenReturn(RefreshProjectPopulated(project: project));
+
+      await pumpScreen(tester, project);
+
+      final Finder refresh = find.byKey(
+        const Key('project_details_refresh_button'),
+      );
+      final Finder header = find
+          .ancestor(of: refresh, matching: find.byType(Padding))
+          .first;
+      expect(
+        tester.getRect(header).right - tester.getRect(refresh).right,
+        18,
+      );
+    });
+
     testWidgets('hides Create phase action for non-owner viewer', (
       WidgetTester tester,
     ) async {

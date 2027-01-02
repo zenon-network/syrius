@@ -1109,6 +1109,9 @@ class _MainAppContainerState extends State<MainAppContainer>
     kCurrentPage = kWalletInitCompleted ? Tabs.dashboard : Tabs.lock;
     if (kWalletInitCompleted) {
       _lastInitializedWalletPath = kWalletPath;
+      // After onboarding the shell opens without going through the lock
+      // screen, so `_afterAppInitCallback` does not start the sync polling.
+      unawaited(_nodeSyncStatusCubit.fetchDataPeriodically());
       requestInitialTransactionsForAddress(
         kSelectedAddress,
         reset: widget.redirectedFromWalletSuccess,

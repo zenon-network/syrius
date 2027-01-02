@@ -172,6 +172,8 @@ class SyriusVoteBreakdownBar extends StatelessWidget {
       child: total == 0
           ? const SizedBox.shrink()
           : Row(
+              // The segments have no child, so they need the bar's height.
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 if (y > 0)
                   Expanded(

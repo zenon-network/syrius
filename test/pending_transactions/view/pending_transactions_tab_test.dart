@@ -40,19 +40,21 @@ class _MockSharedPrefsService extends Mock implements SharedPrefsService {}
 
 class _FakeAddress extends Fake implements Address {}
 
-AccountBlock _buildPendingBlock(int seed) {
+AccountBlock _buildPendingBlock(int seed, {bool confirmed = true}) {
   final String hashHex = seed.toRadixString(16).padLeft(64, '0');
   return AccountBlock.fromJson(<String, dynamic>{
     'descendantBlocks': const <AccountBlock>[],
     'basePlasma': 1000,
     'usedPlasma': 500,
     'changesHash': emptyHash.toString(),
-    'confirmationDetail': <String, dynamic>{
-      'numConfirmations': 12,
-      'momentumHeight': 1000 + seed,
-      'momentumHash': emptyHash.toString(),
-      'momentumTimestamp': 1700000000 + seed,
-    },
+    'confirmationDetail': confirmed
+        ? <String, dynamic>{
+            'numConfirmations': 12,
+            'momentumHeight': 1000 + seed,
+            'momentumHash': emptyHash.toString(),
+            'momentumTimestamp': 1700000000 + seed,
+          }
+        : null,
     'version': 1,
     'chainIdentifier': 1,
     'blockType': 2,
@@ -207,6 +209,31 @@ void main() {
         verifyNever(
           () => mockBloc.add(any(that: isA<InfiniteListRequested>())),
         );
+      },
+    );
+
+    testWidgets(
+      'shows Pending instead of an age until the payment is confirmed',
+      (WidgetTester tester) async {
+        final _MockPendingTransactionsBloc mockBloc =
+            _MockPendingTransactionsBloc();
+        final InfiniteListState<AccountBlock> state =
+            InfiniteListState<AccountBlock>(
+              status: InfiniteListStatus.success,
+              data: <AccountBlock>[_buildPendingBlock(1, confirmed: false)],
+              hasReachedMax: true,
+            );
+        when(() => mockBloc.state).thenReturn(state);
+        whenListen<InfiniteListState<AccountBlock>>(
+          mockBloc,
+          const Stream<InfiniteListState<AccountBlock>>.empty(),
+          initialState: state,
+        );
+
+        await pumpTransferTab(tester, mockBloc);
+
+        expect(find.text('Pending'), findsOneWidget);
+        expect(find.textContaining(RegExp(r'^\d+ d$')), findsNothing);
       },
     );
 

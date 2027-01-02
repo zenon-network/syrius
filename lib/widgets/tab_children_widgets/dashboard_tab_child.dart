@@ -2040,8 +2040,10 @@ class _DashboardTabChildState extends State<DashboardTabChild>
         ? '•••• $symbol'
         : '$sign${_formatRawAmount(info.amount, decimals)} $symbol';
 
-    final int tsMs = info.confirmationTimestampMs;
-    final String timeAgo = _formatRelativeTime(l10n, tsMs, nowMs: nowMs);
+    final int tsMs = _zapPairTimestampMs(txBlock, info);
+    final String timeAgo = tsMs > 0
+        ? _formatRelativeTime(l10n, tsMs, nowMs: nowMs)
+        : l10n.pending;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
@@ -2097,6 +2099,8 @@ class _DashboardTabChildState extends State<DashboardTabChild>
             width: 68,
             child: Text(
               timeAgo,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.right,
               style: styles.timeMuted,
             ),

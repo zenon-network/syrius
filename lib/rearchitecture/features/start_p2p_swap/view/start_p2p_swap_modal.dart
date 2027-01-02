@@ -46,6 +46,9 @@ class _ViewState extends State<_View> {
   final TextEditingController _receiveAmountController =
       TextEditingController();
   double _reverseTurns = 0;
+
+  /// Marks the gap between the two cards, where the reverse button sits.
+  final LayerLink _reverseSeamLink = LayerLink();
   FiatPriceService? _fiatService;
   bool _fiatPollingAcquired = false;
 
@@ -362,7 +365,6 @@ class _ViewState extends State<_View> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Stack(
-                    alignment: Alignment.center,
                     children: <Widget>[
                       Column(
                         mainAxisSize: MainAxisSize.min,
@@ -379,7 +381,10 @@ class _ViewState extends State<_View> {
                             amountError: amountError,
                             isSwapLoading: isSwapLoading,
                           ),
-                          const SizedBox(height: 8),
+                          CompositedTransformTarget(
+                            link: _reverseSeamLink,
+                            child: const SizedBox(height: 8),
+                          ),
                           _buildReceiveCard(
                             context,
                             tokens,
@@ -390,10 +395,21 @@ class _ViewState extends State<_View> {
                           ),
                         ],
                       ),
-                      _buildReverseSeamButton(
-                        tokens,
-                        enabled: !isSwapLoading && canReverseSides,
-                        onPressed: () => _reverseSides(sendableTokens),
+                      // The cards differ in height, so the button follows the
+                      // gap between them instead of the middle of the stack.
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        child: CompositedTransformFollower(
+                          link: _reverseSeamLink,
+                          targetAnchor: Alignment.center,
+                          followerAnchor: Alignment.center,
+                          child: _buildReverseSeamButton(
+                            tokens,
+                            enabled: !isSwapLoading && canReverseSides,
+                            onPressed: () => _reverseSides(sendableTokens),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -719,7 +735,7 @@ class _ViewState extends State<_View> {
                 ),
               ),
               const SizedBox(width: 8),
-              Flexible(
+              Expanded(
                 child: Text(
                   context.l10n.toRecipient(senderLabel),
                   textAlign: TextAlign.right,

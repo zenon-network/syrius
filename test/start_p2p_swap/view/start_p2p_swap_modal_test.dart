@@ -279,6 +279,72 @@ void main() {
     );
 
     testWidgets(
+      'keeps the whole reverse button tappable on the gap between the cards, '
+      'clear of the receive labels',
+      (WidgetTester tester) async {
+        await pumpModal(
+          tester,
+          znnBalance: BigInt.from(100) * baseUnit,
+          qsrBalance: BigInt.from(500) * baseUnit,
+        );
+
+        Rect cardRect(Finder child) => tester.getRect(
+          find
+              .ancestor(
+                of: child,
+                matching: find.byWidgetPredicate(
+                  (Widget w) =>
+                      w is Container && w.padding == const EdgeInsets.all(14),
+                ),
+              )
+              .first,
+        );
+        final Finder receiveLabel = find.text('YOU RECEIVE · ESTIMATE');
+        final Rect sendCard = cardRect(find.text('YOU SEND'));
+        final Rect receiveCard = cardRect(receiveLabel);
+        final Finder button = find.byKey(
+          const Key('start_p2p_swap_reverse_button'),
+        );
+        final Rect buttonRect = tester.getRect(button);
+
+        expect(
+          buttonRect.center.dy,
+          closeTo((sendCard.bottom + receiveCard.top) / 2, 0.5),
+        );
+        expect(buttonRect.center.dx, closeTo(sendCard.center.dx, 0.5));
+        expect(buttonRect.overlaps(tester.getRect(receiveLabel)), isFalse);
+        expect(
+          tester.getRect(find.text('to Primary')).right,
+          closeTo(receiveCard.right - 15, 1),
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('start_p2p_swap_amount_field')),
+          '10',
+        );
+        await tester.enterText(
+          find.byKey(const Key('start_p2p_swap_receive_amount_field')),
+          '250',
+        );
+        await tester.pumpAndSettle();
+        String sendAmount() => tester
+            .widget<TextField>(
+              find.byKey(const Key('start_p2p_swap_amount_field')),
+            )
+            .controller!
+            .text;
+        for (final (Offset point, String expected) in <(Offset, String)>[
+          (buttonRect.topCenter + const Offset(0, 2), '250'),
+          (buttonRect.bottomCenter - const Offset(0, 2), '10'),
+        ]) {
+          await tester.tapAt(point);
+          await tester.pumpAndSettle();
+          expect(sendAmount(), expected);
+        }
+      },
+    );
+
+    testWidgets(
       'labels receive card as estimate/rate planner and clarifies HTLC '
       'funding scope in dark and light themes',
       (WidgetTester tester) async {

@@ -316,6 +316,37 @@ void main() {
     );
 
     testWidgets(
+      'keeps the arrows of collapsed cards at the right edge with and without '
+      'a summary',
+      (WidgetTester tester) async {
+        await pumpAboutPane(
+          tester,
+          aboutState: const AboutPopulated(nodeInfo: AboutNodeInfo()),
+        );
+
+        for (final String title in <String>[
+          'Links',
+          'This computer',
+          'Licences',
+        ]) {
+          final Finder card = find.ancestor(
+            of: find.text(title),
+            matching: find.byType(SyriusCard),
+          );
+          final Finder arrow = find.descendant(
+            of: card,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          );
+          expect(
+            tester.getRect(card).right - tester.getRect(arrow).right,
+            closeTo(18, 2),
+            reason: title,
+          );
+        }
+      },
+    );
+
+    testWidgets(
       'expands This computer diagnostics with local paths and text wallet type',
       (WidgetTester tester) async {
         await pumpAboutPane(

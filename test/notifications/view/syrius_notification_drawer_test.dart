@@ -190,6 +190,41 @@ void main() {
       },
     );
 
+    testWidgets('keeps the age of a folded run at the right edge', (
+      WidgetTester tester,
+    ) async {
+      final List<StoredWalletNotification> run =
+          List<StoredWalletNotification>.generate(
+            2,
+            (int i) => StoredWalletNotification(
+              key: i,
+              notification: WalletNotification(
+                title: 'Zap',
+                timestamp: DateTime.now().millisecondsSinceEpoch,
+                details: '',
+                type: NotificationType.paymentReceived,
+              ),
+            ),
+          );
+      whenListen<NotificationsListState>(
+        mockBloc,
+        const Stream<NotificationsListState>.empty(),
+        initialState: NotificationsListPopulated(notifications: run),
+      );
+
+      await tester.pumpWidget(buildSubject());
+      await tester.pumpAndSettle();
+
+      final Finder row = find
+          .ancestor(
+            of: find.textContaining('× 2', findRichText: true),
+            matching: find.byType(InkWell),
+          )
+          .first;
+      final Finder age = find.descendant(of: row, matching: find.text('now'));
+      expect(tester.getRect(row).right - tester.getRect(age).right, 16);
+    });
+
     testWidgets(
       'confirms before clearing all notifications and respects Cancel vs Clear',
       (WidgetTester tester) async {
