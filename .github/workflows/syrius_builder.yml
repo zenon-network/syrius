@@ -45,23 +45,126 @@ jobs:
           flutter build macos --release --dart-define-from-file=.dart_tool/git_metadata.json
       - name: Package into DMG
         run: |
-          create-dmg --volname syrius \
-          --volicon macos/dmg/volume.icns \
-          --icon "s\ y\ r\ i\ u\ s.app" 210 175 \
-          --icon-size 90 \
-          --app-drop-link 390 175 \
-          --text-size 14 \
-          --background macos/dmg/background.png \
-          --window-pos 300 200 \
-          --window-size 600 325 \
-          --hide-extension "s\ y\ r\ i\ u\ s.app" \
-          --format ULFO \
-          --hdiutil-verbose \
-          syrius-alphanet-macos-universal.dmg build/macos/Build/Products/Release/s\ y\ r\ i\ u\ s.app
+          .github/scripts/package_macos_dmg.sh \
+            "build/macos/Build/Products/Release/s y r i u s.app" \
+            syrius-alphanet-macos-universal.dmg
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-artifacts
+          path: syrius-alphanet-macos-universal.dmg
+      - name: Archive app for signing
+        if: vars.MACOS_SIGNING_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        run: tar -C build/macos/Build/Products/Release -cf syrius-macos-unsigned.tar "s y r i u s.app"
+      - name: Upload app for signing
+        if: vars.MACOS_SIGNING_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-unsigned-app
+          path: syrius-macos-unsigned.tar
+          retention-days: 1
+  # Runs apart from the build so that third-party build code never shares a
+  # machine with the signing certificate. The app stays outside the checkout so
+  # that a tampered archive cannot replace the scripts that sign it.
+  sign-macos:
+    needs: [build-macos]
+    if: vars.MACOS_SIGNING_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release-signing
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Setup environment
+        run: brew install create-dmg
+      - name: Download app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-unsigned-app
+          path: ${{ runner.temp }}/unsigned
+      - name: Import signing certificate
+        env:
+          CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="${RUNNER_TEMP}/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          certificate="${RUNNER_TEMP}/certificate.p12"
+          trap 'rm -f "${certificate}"' EXIT
+          printf '%s' "${CERTIFICATE_P12_BASE64}" | base64 --decode > "${certificate}"
+          security create-keychain -p "${keychain_password}" "${keychain}"
+          security set-keychain-settings -lut 3600 "${keychain}"
+          security unlock-keychain -p "${keychain_password}" "${keychain}"
+          security import "${certificate}" -k "${keychain}" -f pkcs12 \
+            -P "${CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "${keychain_password}" "${keychain}" > /dev/null
+          security list-keychains -d user -s "${keychain}" login.keychain-db
+      - name: Sign app
+        env:
+          TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          mkdir "${RUNNER_TEMP}/app"
+          tar -C "${RUNNER_TEMP}/app" -xf "${RUNNER_TEMP}/unsigned/syrius-macos-unsigned.tar"
+          app="${RUNNER_TEMP}/app/s y r i u s.app"
+          identity="$(security find-identity -v -p codesigning "${RUNNER_TEMP}/signing.keychain-db" \
+            | awk '/Developer ID Application:/ { print $2; exit }')"
+          if [[ -z "${identity}" ]]; then
+            echo "::error::The certificate is not a valid Developer ID Application identity"
+            exit 1
+          fi
+          echo "SIGNING_IDENTITY=${identity}" >> "${GITHUB_ENV}"
+          echo "APP_PATH=${app}" >> "${GITHUB_ENV}"
+          python3 .github/scripts/sign_macos_app.py "${app}" \
+            --identity "${identity}" \
+            --team-id "${TEAM_ID}" \
+            --entitlements macos/Runner/Release.entitlements
+      - name: Package and sign DMG
+        run: |
+          set -euo pipefail
+          .github/scripts/package_macos_dmg.sh "${APP_PATH}" syrius-alphanet-macos-universal.dmg
+          codesign --timestamp --sign "${SIGNING_IDENTITY}" syrius-alphanet-macos-universal.dmg
+      - name: Notarize and staple DMG
+        env:
+          API_KEY: ${{ secrets.APPLE_CODE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_CODE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_CODE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          key="${RUNNER_TEMP}/notary.p8"
+          result="${RUNNER_TEMP}/notary.json"
+          trap 'rm -f "${key}"' EXIT
+          printf '%s' "${API_KEY}" > "${key}"
+          credentials=(--key "${key}" --key-id "${API_KEY_ID}" --issuer "${API_ISSUER_ID}")
+          xcrun notarytool submit syrius-alphanet-macos-universal.dmg "${credentials[@]}" \
+            --wait --timeout 45m --output-format json > "${result}" || true
+          cat "${result}"
+          status="$(plutil -extract status raw -o - "${result}" || true)"
+          if [[ "${status}" != "Accepted" ]]; then
+            submission="$(plutil -extract id raw -o - "${result}" || true)"
+            xcrun notarytool log "${submission}" "${credentials[@]}" || true
+            echo "::error::Apple did not accept the DMG (status: ${status:-unknown})"
+            exit 1
+          fi
+          xcrun stapler staple syrius-alphanet-macos-universal.dmg
+      - name: Check that macOS accepts the app
+        run: |
+          set -euo pipefail
+          xcrun stapler validate syrius-alphanet-macos-universal.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 \
+            syrius-alphanet-macos-universal.dmg
+          spctl --assess --type execute --verbose=2 "${APP_PATH}"
+      - name: Delete signing keychain
+        if: always()
+        run: security delete-keychain "${RUNNER_TEMP}/signing.keychain-db" || true
+      - name: Upload signed DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signed-artifacts
           path: syrius-alphanet-macos-universal.dmg
   build-windows:
     runs-on: windows-2022
@@ -135,10 +238,13 @@ jobs:
           name: linux-artifacts
           path: syrius-alphanet-linux-amd64.zip
   make-release:
-    needs: [build-macos, build-windows, build-linux]
+    needs: [build-macos, sign-macos, build-windows, build-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: startsWith(github.ref, 'refs/tags/v')
+    # sign-macos is skipped until signing is set up. Once it runs, a failure
+    # stops the release instead of publishing an unsigned app.
+    if: >-
+      !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v')
     concurrency:
       group: release-${{ github.ref_name }}
       cancel-in-progress: false
@@ -188,7 +294,7 @@ jobs:
       - name: Download macOS artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: macos-artifacts
+          name: ${{ needs.sign-macos.result == 'success' && 'macos-signed-artifacts' || 'macos-artifacts' }}
       - name: Download Windows artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

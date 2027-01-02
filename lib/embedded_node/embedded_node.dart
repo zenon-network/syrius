@@ -261,11 +261,10 @@ class EmbeddedNode {
     }
 
     final String actualSha256 = await computeFileSha256Hex(File(libraryPath));
-    // Note: macOS release builds currently bundle libznn.dylib unmodified into
-    // Contents/Resources, so its bytes match the upstream manifest SHA-256. If
-    // macOS Developer ID notarization is enabled later, `codesign` will rewrite
-    // nested Mach-O binaries; at that point record the post-signing hash at
-    // build time or verify the macOS code-signing identity instead.
+    // Note: Developer ID signing rewrites libznn.dylib. For signed macOS
+    // releases, `.github/scripts/sign_macos_app.py` checks the library against
+    // the upstream hash, signs it, and records the signed hash in the bundled
+    // manifest.
     if (actualSha256 != expectedSha256) {
       Logger('EmbeddedNode').log(
         Level.SEVERE,
