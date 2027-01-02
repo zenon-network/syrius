@@ -75,6 +75,18 @@ def is_macho(path: pathlib.Path) -> bool:
         return handle.read(4) in MACHO_MAGICS
 
 
+def reject_outside_links(app: pathlib.Path) -> None:
+    """Fail if any link leads out of the app, where signing could follow it."""
+    if app.is_symlink():
+        raise SigningError(f"The app is a link, not a bundle: {app}")
+    root = app.resolve()
+    for directory, directory_names, file_names in os.walk(root):
+        for name in (*directory_names, *file_names):
+            path = pathlib.Path(directory) / name
+            if path.is_symlink() and not path.resolve().is_relative_to(root):
+                raise SigningError(f"Link leads outside the app: {path}")
+
+
 def find_nested_code(app: pathlib.Path) -> list[pathlib.Path]:
     """Return every nested item to sign, deepest first, excluding the app."""
     targets: set[pathlib.Path] = set()
@@ -188,6 +200,8 @@ def sign_app(
 ) -> None:
     if identity != ADHOC_IDENTITY and team_id is None:
         raise SigningError("--team-id is required with a real identity")
+    reject_outside_links(app)
+    app = app.resolve()
     verify_upstream_libznn(app)
 
     libznn = app / LIBZNN_RELPATH
@@ -228,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         sign_app(
-            args.app.resolve(),
+            args.app,
             identity=args.identity,
             entitlements=args.entitlements,
             team_id=args.team_id or None,

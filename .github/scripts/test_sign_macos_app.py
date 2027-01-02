@@ -119,6 +119,30 @@ class SignMacosAppTest(unittest.TestCase):
             self._sign(run)
         self.assertEqual(run.signed, [])
 
+    def test_rejects_links_that_lead_outside_the_app(self):
+        outside = self.app.parent / "outside"
+        outside.mkdir()
+        (outside / "script.py").write_text("trusted", encoding="utf-8")
+        link = self.app / "Contents/Resources/link"
+        for target in ("../../../outside/script.py", "../../../outside", outside):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                self.addCleanup(link.unlink, missing_ok=True)
+                run = FakeCodesign()
+                with self.assertRaisesRegex(signer.SigningError, "outside the app"):
+                    self._sign(run)
+                self.assertEqual(run.signed, [])
+                link.unlink()
+
+    def test_rejects_an_app_that_is_itself_a_link(self):
+        real = self.app.with_name("real.app")
+        self.app.rename(real)
+        self.app.symlink_to(real)
+        run = FakeCodesign()
+        with self.assertRaisesRegex(signer.SigningError, "is a link"):
+            self._sign(run)
+        self.assertEqual(run.signed, [])
+
     def test_rejects_signatures_apple_would_not_notarize(self):
         for missing, message in (
             ("(runtime)", "Hardened runtime"),
