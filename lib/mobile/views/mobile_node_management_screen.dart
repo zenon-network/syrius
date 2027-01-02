@@ -130,6 +130,11 @@ class _MobileNodeManagementView extends StatefulWidget {
 }
 
 class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
+  static const List<int> _kPresetChainIds = <int>[1, 3];
+
+  /// Segment value for a custom chain ID. Valid chain IDs are positive.
+  static const int _kCustomChainOption = 0;
+
   final TextEditingController _newNodeController = TextEditingController();
   final TextEditingController _customChainIdController =
       TextEditingController();
@@ -139,6 +144,7 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
   List<String> _lastProbedNodes = const <String>[];
   bool _probeSchedulePending = false;
   bool _peersExpanded = false;
+  bool _customChainIdOpen = false;
   PeersBloc? _ownedPeersBloc;
 
   @override
@@ -923,8 +929,11 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
     NodeManagementBloc bloc,
     NodeManagementState state,
   ) {
-    final bool followsNode = state.clientChainId == state.connectedNodeChainId;
+    final int clientChainId = state.clientChainId;
+    final bool followsNode = clientChainId == state.connectedNodeChainId;
     final bool isBusy = state.isNodeOperationInProgress;
+    final bool showCustomId =
+        _customChainIdOpen || !_kPresetChainIds.contains(clientChainId);
     return SyriusCard(
       key: const Key('mobile_client_chain_id_card'),
       padding: const EdgeInsets.all(16),
@@ -963,123 +972,140 @@ class _MobileNodeManagementViewState extends State<_MobileNodeManagementView> {
             ],
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              SyriusPillButton(
-                key: const Key('mobile_chain_follow_node_button'),
-                label: context.l10n.followNodeChain(state.connectedNodeChainId),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SyriusSegmentedControl<int>(
+                key: const Key('mobile_chain_id_control'),
                 compact: true,
-                highlighted: followsNode,
-                onPressed: isBusy || followsNode
-                    ? null
-                    : () => _applyChainId(
-                        context,
-                        bloc,
-                        state,
-                        state.connectedNodeChainId,
-                      ),
-              ),
-              SyriusPillButton(
-                key: const Key('mobile_chain_id_1_button'),
-                label: context.l10n.chainNumber(1),
-                compact: true,
-                highlighted: state.clientChainId == 1,
-                onPressed: isBusy || state.clientChainId == 1
-                    ? null
-                    : () => _applyChainId(context, bloc, state, 1),
-              ),
-              SyriusPillButton(
-                key: const Key('mobile_chain_id_3_button'),
-                label: context.l10n.chainNumber(3),
-                compact: true,
-                highlighted: state.clientChainId == 3,
-                onPressed: isBusy || state.clientChainId == 3
-                    ? null
-                    : () => _applyChainId(context, bloc, state, 3),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  SizedBox(
-                    width: 112,
-                    height: 36,
-                    child: TextField(
-                      key: const Key('mobile_custom_chain_id_field'),
-                      controller: _customChainIdController,
-                      enabled: !isBusy,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: <TextInputFormatter>[
-                        FilteringTextInputFormatter.digitsOnly,
-                      ],
-                      style: tokens.monoStyle(
-                        fontSize: 12.5,
-                        color: tokens.textPrimary,
-                      ),
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (String value) {
-                        final int? nextId = int.tryParse(value.trim());
-                        if (nextId != null && nextId > 0) {
-                          _applyChainId(context, bloc, state, nextId);
-                          _customChainIdController.clear();
-                        }
-                      },
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: tokens.surfaceElevated,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        hintText: context.l10n.customId,
-                        hintStyle: TextStyle(
-                          fontSize: 12,
-                          color: tokens.textMuted,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: tokens.border),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: tokens.borderStrong),
-                        ),
-                      ),
+                enabled: !isBusy,
+                selected: showCustomId ? _kCustomChainOption : clientChainId,
+                onChanged: (int option) {
+                  setState(
+                    () => _customChainIdOpen = option == _kCustomChainOption,
+                  );
+                  if (option != _kCustomChainOption) {
+                    _applyChainId(context, bloc, state, option);
+                  }
+                },
+                options: <SyriusSegmentOption<int>>[
+                  for (final int chainId in _kPresetChainIds)
+                    SyriusSegmentOption<int>(
+                      value: chainId,
+                      label: context.l10n.chainNumber(chainId),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  Builder(
-                    builder: (BuildContext btnContext) {
-                      final int? parsed = int.tryParse(
-                        _customChainIdController.text.trim(),
-                      );
-                      final bool canApply =
-                          !isBusy &&
-                          parsed != null &&
-                          parsed > 0 &&
-                          parsed != state.clientChainId;
-                      return SyriusPillButton(
-                        key: const Key('mobile_custom_chain_id_apply_button'),
-                        label: btnContext.l10n.confirm,
-                        compact: true,
-                        onPressed: canApply
-                            ? () {
-                                _applyChainId(btnContext, bloc, state, parsed);
-                                _customChainIdController.clear();
-                              }
-                            : null,
-                      );
-                    },
+                  SyriusSegmentOption<int>(
+                    value: _kCustomChainOption,
+                    label: context.l10n.custom,
                   ),
                 ],
               ),
-            ],
+            ),
           ),
+          if (showCustomId) ...<Widget>[
+            const SizedBox(height: 10),
+            _buildCustomChainIdRow(context, tokens, bloc, state),
+          ],
+          if (!followsNode) ...<Widget>[
+            const SizedBox(height: 10),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: SyriusPillButton(
+                key: const Key('mobile_chain_follow_node_button'),
+                label: context.l10n.followNodeChain(state.connectedNodeChainId),
+                compact: true,
+                onPressed: isBusy
+                    ? null
+                    : () {
+                        setState(() => _customChainIdOpen = false);
+                        _applyChainId(
+                          context,
+                          bloc,
+                          state,
+                          state.connectedNodeChainId,
+                        );
+                      },
+              ),
+            ),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildCustomChainIdRow(
+    BuildContext context,
+    SyriusThemeTokens tokens,
+    NodeManagementBloc bloc,
+    NodeManagementState state,
+  ) {
+    final int? customId = int.tryParse(_customChainIdController.text.trim());
+    final bool canApply =
+        !state.isNodeOperationInProgress &&
+        customId != null &&
+        customId > 0 &&
+        customId != state.clientChainId;
+    void applyCustomId() {
+      if (!canApply) {
+        return;
+      }
+      setState(() => _customChainIdOpen = false);
+      _applyChainId(context, bloc, state, customId);
+      _customChainIdController.clear();
+    }
+
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 112,
+          height: 36,
+          child: TextField(
+            key: const Key('mobile_custom_chain_id_field'),
+            controller: _customChainIdController,
+            enabled: !state.isNodeOperationInProgress,
+            keyboardType: TextInputType.number,
+            inputFormatters: <TextInputFormatter>[
+              FilteringTextInputFormatter.digitsOnly,
+            ],
+            style: tokens.monoStyle(
+              fontSize: 12.5,
+              color: tokens.textPrimary,
+            ),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => applyCustomId(),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: tokens.surfaceElevated,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
+              ),
+              hintText: context.l10n.customId,
+              hintStyle: TextStyle(
+                fontSize: 12,
+                color: tokens.textMuted,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: tokens.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: tokens.borderStrong),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SyriusPillButton(
+          key: const Key('mobile_custom_chain_id_apply_button'),
+          label: context.l10n.confirm,
+          compact: true,
+          onPressed: canApply ? applyCustomId : null,
+        ),
+      ],
     );
   }
 

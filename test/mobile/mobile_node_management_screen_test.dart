@@ -9,6 +9,7 @@ import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations_en.dart';
 import 'package:zenon_syrius_wallet_flutter/mobile/mobile.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/theming/new_app_themes.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/widgets/redesign/redesign.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 
 class _MockNodeManagementBloc
@@ -18,6 +19,13 @@ class _MockNodeManagementBloc
 void main() {
   const String nodeA = 'wss://my.hc1node.com:35998';
   const String nodeB = 'wss://node.atsocy.com:35998';
+  final Finder chainControl = find.byKey(const Key('mobile_chain_id_control'));
+  final Finder customIdField = find.byKey(
+    const Key('mobile_custom_chain_id_field'),
+  );
+  final Finder followNodeButton = find.byKey(
+    const Key('mobile_chain_follow_node_button'),
+  );
 
   setUpAll(() {
     registerFallbackValue(const NodeManagementNodeSelected(node: nodeA));
@@ -330,5 +338,133 @@ void main() {
         ).called(1);
       },
     );
+
+    group('chain identifier card', () {
+      Future<_MockNodeManagementBloc> pumpCard(
+        WidgetTester tester, {
+        required int clientChainId,
+        required int connectedNodeChainId,
+      }) async {
+        tester.view.physicalSize = const Size(390, 1600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        final NodeManagementState state = NodeManagementState(
+          nodes: const <String>[nodeA],
+          selectedNode: nodeA,
+          confirmedNode: nodeA,
+          clientChainId: clientChainId,
+          connectedNodeChainId: connectedNodeChainId,
+          autoReceive: true,
+        );
+        final _MockNodeManagementBloc bloc = _MockNodeManagementBloc();
+        whenListen(
+          bloc,
+          const Stream<NodeManagementState>.empty(),
+          initialState: state,
+        );
+        when(() => bloc.isDefaultNode(any())).thenReturn(true);
+        when(() => bloc.isCommunityNode(any())).thenReturn(false);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: MobileNodeManagementScreen(bloc: bloc),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          chainControl,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        return bloc;
+      }
+
+      void verifyChainChange(_MockNodeManagementBloc bloc, int chainId) {
+        verify(
+          () => bloc.add(
+            any(
+              that: isA<NodeManagementChainIdChanged>().having(
+                (NodeManagementChainIdChanged e) => e.newChainId,
+                'newChainId',
+                chainId,
+              ),
+            ),
+          ),
+        ).called(1);
+      }
+
+      testWidgets(
+        'shows the current chain as selected and hides what does not apply',
+        (WidgetTester tester) async {
+          final _MockNodeManagementBloc bloc = await pumpCard(
+            tester,
+            clientChainId: 1,
+            connectedNodeChainId: 1,
+          );
+
+          expect(
+            tester.widget<SyriusSegmentedControl<int>>(chainControl).selected,
+            1,
+          );
+          expect(followNodeButton, findsNothing);
+          expect(customIdField, findsNothing);
+
+          await tester.tap(find.text('Chain 3'));
+          verifyChainChange(bloc, 3);
+        },
+      );
+
+      testWidgets(
+        'reveals the ID field for Custom and applies only a new chain ID',
+        (WidgetTester tester) async {
+          final _MockNodeManagementBloc bloc = await pumpCard(
+            tester,
+            clientChainId: 1,
+            connectedNodeChainId: 1,
+          );
+
+          await tester.tap(find.text('Custom'));
+          await tester.pumpAndSettle();
+          expect(customIdField, findsOneWidget);
+          // Opening the field changes nothing by itself.
+          verifyNever(
+            () => bloc.add(any(that: isA<NodeManagementChainIdChanged>())),
+          );
+
+          SyriusPillButton applyButton() => tester.widget<SyriusPillButton>(
+            find.byKey(const Key('mobile_custom_chain_id_apply_button')),
+          );
+          expect(applyButton().onPressed, isNull);
+          await tester.enterText(customIdField, '1');
+          await tester.pump();
+          expect(applyButton().onPressed, isNull);
+
+          await tester.enterText(customIdField, '73404');
+          await tester.pump();
+          await tester.tap(
+            find.byKey(const Key('mobile_custom_chain_id_apply_button')),
+          );
+          await tester.pumpAndSettle();
+          verifyChainChange(bloc, 73404);
+        },
+      );
+
+      testWidgets(
+        'selects Custom for an unlisted chain and offers to follow the node',
+        (WidgetTester tester) async {
+          final _MockNodeManagementBloc bloc = await pumpCard(
+            tester,
+            clientChainId: 73404,
+            connectedNodeChainId: 3,
+          );
+
+          expect(customIdField, findsOneWidget);
+          await tester.tap(followNodeButton);
+          verifyChainChange(bloc, 3);
+        },
+      );
+    });
   });
 }

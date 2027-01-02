@@ -6,6 +6,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/infinite_list/infinite_list_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockZenon extends Mock implements Zenon {}
@@ -919,6 +920,62 @@ void main() {
       bloc.add(InfiniteListMoreRequested(address: emptyAddress));
       await newMoreDone.timeout(const Duration(seconds: 5));
       expect(bloc.isLoadingMoreListenable.value, isFalse);
+    });
+
+    test('retries a failed first page once a node connects, and leaves a '
+        'loaded list alone', () async {
+      int fetchCount = 0;
+      final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+        zenon: mockZenon,
+        paginationFetchCallback: (Address? address, int pageIndex, _) async {
+          expect(address, emptyAddress);
+          expect(pageIndex, 0);
+          fetchCount++;
+          if (fetchCount == 1) {
+            throw Exception('No connection to the full node');
+          }
+          return <int>[1];
+        },
+      );
+      addTearDown(bloc.close);
+
+      // Nothing was requested yet, so there is nothing to retry.
+      NodeUtils.notifyNodeConnectedForTesting();
+      await pumpEventQueue();
+      expect(fetchCount, 0);
+
+      bloc.add(InfiniteListRequested(address: emptyAddress));
+      await pumpEventQueue();
+      expect(bloc.state.status, InfiniteListStatus.failure);
+
+      NodeUtils.notifyNodeConnectedForTesting();
+      await pumpEventQueue();
+      expect(fetchCount, 2);
+      expect(bloc.state.status, InfiniteListStatus.success);
+      expect(bloc.state.data, <int>[1]);
+
+      NodeUtils.notifyNodeConnectedForTesting();
+      await pumpEventQueue();
+      expect(fetchCount, 2);
+    });
+
+    test('does not retry a failed list after a wallet reset', () async {
+      int fetchCount = 0;
+      final TestInfiniteListBloc bloc = TestInfiniteListBloc(
+        zenon: mockZenon,
+        paginationFetchCallback: (_, _, _) async {
+          fetchCount++;
+          throw Exception('No connection to the full node');
+        },
+      );
+      addTearDown(bloc.close);
+      bloc.add(InfiniteListRequested(address: emptyAddress));
+      await pumpEventQueue();
+      await bloc.resetForWalletReset();
+
+      NodeUtils.notifyNodeConnectedForTesting();
+      await pumpEventQueue();
+      expect(fetchCount, 1);
     });
   });
 }

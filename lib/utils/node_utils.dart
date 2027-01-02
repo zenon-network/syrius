@@ -340,6 +340,22 @@ class NodeUtils {
         ),
       );
 
+  static final StreamController<void> _nodeConnectedController =
+      StreamController<void>.broadcast();
+
+  /// Emits whenever the selected node is connected, accepted, and ready for
+  /// requests from the active wallet.
+  ///
+  /// Unlike `WsClient.restartedStream`, this also reports the first connection
+  /// of a session, so requests that failed before it can be retried.
+  static Stream<void> get nodeConnectedStream =>
+      _nodeConnectedController.stream;
+
+  /// Emits on [nodeConnectedStream] without opening a WebSocket connection.
+  @visibleForTesting
+  static void notifyNodeConnectedForTesting() =>
+      _nodeConnectedController.add(null);
+
   /// Delay between background WebSocket reconnect attempts.
   ///
   /// Exposed so unit tests can exercise the cancellable retry loop quickly.
@@ -1717,6 +1733,7 @@ class NodeUtils {
           sl.isRegistered<HtlcSwapSyncService>()) {
         sl<HtlcSwapSyncService>().notifySwapsChanged();
       }
+      _nodeConnectedController.add(null);
       // Attach momentum & account-block invalidation/auto-receive listener
       // BEFORE subscribing and sweeping so no live events during the sweep
       // are missed.

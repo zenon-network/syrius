@@ -11,6 +11,7 @@ import 'package:hex/hex.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/notifications/notifications.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/data/effective_auto_erase_limit.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
@@ -48,10 +49,7 @@ class SettingsSecurityBloc
            kAutoLockWalletMinutes ??
            kAutoLockWalletDefaultIntervalMinutes,
        _committedAutoEraseAttempts =
-           initialAutoEraseAttempts ??
-           (kAutoEraseWalletEnabled == false
-               ? 0.0
-               : (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault)),
+           initialAutoEraseAttempts ?? effectiveAutoEraseLimit().toDouble(),
        super(
          SettingsSecurityState(
            autoLockMinutes:
@@ -59,10 +57,7 @@ class SettingsSecurityBloc
                kAutoLockWalletMinutes ??
                kAutoLockWalletDefaultIntervalMinutes,
            autoEraseAttempts:
-               initialAutoEraseAttempts ??
-               (kAutoEraseWalletEnabled == false
-                   ? 0.0
-                   : (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault)),
+               initialAutoEraseAttempts ?? effectiveAutoEraseLimit().toDouble(),
          ),
        ) {
     on<SettingsSecurityAutoLockChanged>(_onAutoLockChanged);
@@ -217,9 +212,6 @@ class SettingsSecurityBloc
                     ? _committedAutoEraseAttempts
                     : kAutoEraseNumAttemptsDefault));
     final bool hasStoredEnabled = storedEnabled is bool;
-    final bool previousEnabled = hasStoredEnabled
-        ? storedEnabled
-        : (kAutoEraseWalletEnabled ?? true);
     // Never persist 0 to the legacy numeric threshold key so older releases
     // cannot interpret "Off" as an immediate-erase threshold on downgrade.
     final double legacyThreshold = enabledToSave
@@ -230,11 +222,19 @@ class SettingsSecurityBloc
         storedThreshold is! num ||
         storedThreshold.toDouble() != legacyThreshold;
     final bool needsEnabledWrite =
-        !hasStoredEnabled || previousEnabled != enabledToSave;
+        hasStoredEnabled && storedEnabled != enabledToSave;
 
     emit(state.copyWith(isConfirmingAutoErase: true));
+    bool firstChoiceWritten = false;
     bool thresholdWritten = false;
     try {
+      if (!hasStoredEnabled) {
+        // Save the first choice before the limit: a stored limit without a
+        // choice counts as "on", so a save that stops halfway must not leave
+        // one behind.
+        await _prefs.put(kAutoEraseEnabledKey, enabledToSave);
+        firstChoiceWritten = true;
+      }
       if (needsThresholdWrite) {
         await _prefs.put(kAutoEraseNumAttemptsKey, legacyThreshold);
         thresholdWritten = true;
@@ -247,16 +247,26 @@ class SettingsSecurityBloc
       _committedAutoEraseAttempts = enabledToSave ? attemptsToSave : 0.0;
     } on Object catch (error, stackTrace) {
       addError(error, stackTrace);
+      if (firstChoiceWritten) {
+        try {
+          await _prefs.put(kAutoEraseEnabledKey, null);
+        } on Object catch (rollbackError, rollbackStackTrace) {
+          addError(rollbackError, rollbackStackTrace);
+          kAutoEraseWalletEnabled = enabledToSave;
+          _committedAutoEraseAttempts = enabledToSave
+              ? previousLegacyThreshold
+              : 0.0;
+        }
+      }
       if (thresholdWritten && legacyThreshold != previousLegacyThreshold) {
         try {
           await _prefs.put(kAutoEraseNumAttemptsKey, previousLegacyThreshold);
         } on Object catch (rollbackError, rollbackStackTrace) {
           addError(rollbackError, rollbackStackTrace);
           kAutoEraseWalletLimit = legacyThreshold;
-          final bool persistedEnabled = hasStoredEnabled
-              ? storedEnabled
-              : (kAutoEraseWalletEnabled ?? (legacyThreshold > 0));
-          _committedAutoEraseAttempts = persistedEnabled
+          // A first choice writes the limit last, so getting here means a
+          // choice was already stored.
+          _committedAutoEraseAttempts = storedEnabled == true
               ? legacyThreshold
               : 0.0;
         }

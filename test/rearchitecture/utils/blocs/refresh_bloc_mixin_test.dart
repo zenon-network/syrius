@@ -102,5 +102,28 @@ void main() {
         expect(callbackCount, 1);
       },
     );
+
+    test('invokes the node connected callback for the first connection and '
+        'stops after cancelStreamSubscription', () async {
+      final StreamController<void> connections =
+          StreamController<void>.broadcast();
+      addTearDown(connections.close);
+      final _TestRefreshConsumer consumer = _TestRefreshConsumer();
+      int callbackCount = 0;
+      consumer.listenToNodeConnected(
+        () => callbackCount++,
+        connectedStream: connections.stream,
+      );
+
+      connections.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(callbackCount, 1);
+
+      await consumer.cancelStreamSubscription();
+      expect(connections.hasListener, isFalse);
+      connections.add(null);
+      await Future<void>.delayed(Duration.zero);
+      expect(callbackCount, 1);
+    });
   });
 }

@@ -31,6 +31,17 @@ class MultipleBalanceBloc
         }
       },
     );
+    listenToNodeConnected(() {
+      if (!isClosed &&
+          !_walletResetDormant &&
+          state.status == MultipleBalanceStatus.failure) {
+        add(
+          MultipleBalanceFetch(
+            addresses: kDefaultAddressList.whereType<String>().toList(),
+          ),
+        );
+      }
+    });
   }
 
   /// The Zenon SDK instance for ledger interactions.

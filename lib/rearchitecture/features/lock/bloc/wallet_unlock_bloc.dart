@@ -115,7 +115,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     onUnlockWeb3WalletSession,
     Future<void> Function(Object error, String title)? sendErrorNotification,
     Future<void> Function()? clearBiometricCredential,
-    this._clearWalletBackupStatus,
     this._capabilities,
     this._getWalletDirectory,
     this._fileExists,
@@ -132,8 +131,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        _saveNumFailedAttemptsOverride = saveNumFailedAttempts,
        _getUnfinishedAttemptOverride = getUnfinishedAttempt,
        _saveUnfinishedAttemptOverride = saveUnfinishedAttempt,
-       _getAutoEraseWalletLimit =
-           getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit,
+       _getAutoEraseWalletLimitOverride = getAutoEraseWalletLimit,
        _onFetchBalances = onFetchBalances ?? _defaultFetchBalances,
        _onCatchUpAutoReceive =
            onCatchUpAutoReceive ?? NodeUtils.catchUpAutoReceiveAfterUnlock,
@@ -146,11 +144,18 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
        super(
          WalletUnlockState(
            autoEraseEnabled:
-               (getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit)() >
+               _resolveAutoEraseLimit(
+                 (getWalletPath ?? _defaultGetWalletPath)(),
+                 override: getAutoEraseWalletLimit,
+                 prefsService: prefsService,
+               ) >
                0,
            remainingAttempts: _computeRemainingAttempts(
-             limit:
-                 (getAutoEraseWalletLimit ?? _defaultGetAutoEraseWalletLimit)(),
+             limit: _resolveAutoEraseLimit(
+               (getWalletPath ?? _defaultGetWalletPath)(),
+               override: getAutoEraseWalletLimit,
+               prefsService: prefsService,
+             ),
              failedAttempts:
                  (getNumFailedAttempts ??
                  () => readFailedAttemptsForWallet(
@@ -194,7 +199,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final bool Function()? _getUnfinishedAttemptOverride;
   final Future<void> Function({required bool unfinished})?
   _saveUnfinishedAttemptOverride;
-  final int Function() _getAutoEraseWalletLimit;
+  final int Function()? _getAutoEraseWalletLimitOverride;
   final void Function() _onFetchBalances;
   final Future<void> Function() _onCatchUpAutoReceive;
   final Future<void> Function(List<int> cipherKey, String walletPath)?
@@ -202,7 +207,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   final Future<void> Function(Object error, String title)
   _sendErrorNotification;
   final Future<void> Function() _clearBiometricCredential;
-  final Future<void> Function()? _clearWalletBackupStatus;
   final PlatformCapabilities? _capabilities;
   final Directory Function()? _getWalletDirectory;
   final bool Function(String candidatePath)? _fileExists;
@@ -527,7 +531,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     }
     final String? currentPath = state.selectedWalletPath ?? _getWalletPath();
     await _reconcilePendingPostAuthState(currentPath);
-    final int limit = _getAutoEraseWalletLimit();
+    final int limit = _autoEraseLimitFor(currentPath);
     final bool autoEraseEnabled = limit > 0;
     final int failedAttempts = _effectiveFailedAttempts(currentPath);
     final bool lastAttemptUnfinished = _effectiveUnfinishedAttempt(currentPath);
@@ -537,7 +541,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     );
     if (autoEraseEnabled && failedAttempts >= limit) {
       await _safeClearBiometricCredential();
-      await _safeClearWalletBackupStatus();
       emit(
         WalletUnlockState(
           status: WalletUnlockStatus.autoEraseTriggered,
@@ -575,7 +578,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     _clearPendingRekey();
     final String? currentPath = _getWalletPath();
     await _reconcilePendingPostAuthState(currentPath);
-    final int limit = _getAutoEraseWalletLimit();
+    final int limit = _autoEraseLimitFor(currentPath);
     final bool autoEraseEnabled = limit > 0;
     final int failedAttempts = _effectiveFailedAttempts(currentPath);
     final bool lastAttemptUnfinished = _effectiveUnfinishedAttempt(currentPath);
@@ -585,7 +588,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     );
     if (autoEraseEnabled && failedAttempts >= limit) {
       await _safeClearBiometricCredential();
-      await _safeClearWalletBackupStatus();
       emit(
         WalletUnlockState(
           status: WalletUnlockStatus.autoEraseTriggered,
@@ -642,7 +644,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     }
 
     await _reconcilePendingPostAuthState(resolvedWalletPath);
-    final int limit = _getAutoEraseWalletLimit();
+    final int limit = _autoEraseLimitFor(resolvedWalletPath);
     final bool autoEraseEnabled = limit > 0;
     final int attempts = _effectiveFailedAttempts(resolvedWalletPath);
     final bool lastAttemptUnfinished = _effectiveUnfinishedAttempt(
@@ -650,7 +652,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     );
     if (autoEraseEnabled && attempts >= limit) {
       await _safeClearBiometricCredential();
-      await _safeClearWalletBackupStatus();
       emit(
         WalletUnlockState(
           status: WalletUnlockStatus.autoEraseTriggered,
@@ -701,7 +702,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     final String? targetWalletPath =
         event.walletPath ?? _getWalletPath() ?? state.selectedWalletPath;
 
-    final int limit = _getAutoEraseWalletLimit();
+    final int limit = _autoEraseLimitFor(targetWalletPath);
     final bool autoEraseEnabled = limit > 0;
     final Object? pendingConfirmedPersistError =
         await _reconcilePendingPostAuthState(targetWalletPath);
@@ -720,7 +721,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
     if (state.status == WalletUnlockStatus.autoEraseTriggered ||
         (autoEraseEnabled && currentAttempts >= limit)) {
       await _safeClearBiometricCredential();
-      await _safeClearWalletBackupStatus();
       emit(
         WalletUnlockState(
           status: WalletUnlockStatus.autoEraseTriggered,
@@ -1029,7 +1029,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       if (autoEraseEnabled && updatedAttempts >= limit) {
         await _safeSendErrorNotification(error, event.incorrectPasswordTitle);
         await _safeClearBiometricCredential();
-        await _safeClearWalletBackupStatus();
         emit(
           WalletUnlockState(
             status: WalletUnlockStatus.autoEraseTriggered,
@@ -1164,7 +1163,7 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
       return;
     }
 
-    final int limit = _getAutoEraseWalletLimit();
+    final int limit = _autoEraseLimitFor(activeWalletPath);
     final bool autoEraseEnabled = limit > 0;
     final int currentAttempts = _effectiveFailedAttempts(activeWalletPath);
     final int currentRemaining = _computeRemainingAttempts(
@@ -1259,22 +1258,6 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
   Future<void> _safeClearBiometricCredential() async {
     try {
       await _clearBiometricCredential();
-    } on Object catch (clearError, stackTrace) {
-      addError(clearError, stackTrace);
-    }
-  }
-
-  Future<void> _safeClearWalletBackupStatus() async {
-    try {
-      final Future<void> Function()? override = _clearWalletBackupStatus;
-      if (override != null) {
-        await override();
-      } else {
-        await WalletBackupStore(
-          prefsService: _prefsService,
-          walletPathProvider: _getWalletPath,
-        ).clear();
-      }
     } on Object catch (clearError, stackTrace) {
       addError(clearError, stackTrace);
     }
@@ -1678,12 +1661,22 @@ class WalletUnlockBloc extends Bloc<WalletUnlockEvent, WalletUnlockState> {
 
   static bool _defaultIsWalletInitCompleted() => kWalletInitCompleted;
 
-  static int _defaultGetAutoEraseWalletLimit() {
-    if (kAutoEraseWalletEnabled == false) {
-      return 0;
-    }
-    return (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault).toInt();
-  }
+  int _autoEraseLimitFor(String? walletPath) => _resolveAutoEraseLimit(
+    walletPath,
+    override: _getAutoEraseWalletLimitOverride,
+    prefsService: _prefsService,
+  );
+
+  static int _resolveAutoEraseLimit(
+    String? walletPath, {
+    required int Function()? override,
+    required SharedPrefsService? prefsService,
+  }) =>
+      override?.call() ??
+      effectiveAutoEraseLimit(
+        walletPath: walletPath,
+        backupStore: WalletBackupStore(prefsService: prefsService),
+      );
 
   static void _defaultFetchBalances() {
     sl.get<MultipleBalanceBloc>().add(

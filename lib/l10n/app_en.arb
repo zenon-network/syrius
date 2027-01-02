@@ -194,6 +194,9 @@
   "burned": "burned",
   "byAnyHolder": "By any holder",
   "cacheDeletionFailed": "Cache deletion failed",
+  "cameraAccessOffTurnOnInSettings": "Camera access is off. Turn it on in your device settings.",
+  "cameraCouldNotBeStarted": "The camera could not be started.",
+  "cameraNotAvailableOnThisDevice": "No camera is available on this device.",
   "cameraQrScanner": "Camera QR Scanner",
   "cancel": "Cancel",
   "cancelAndWithdraw": "Cancel and withdraw",
@@ -580,6 +583,7 @@
   },
   "creatingYourWallet": "Creating your wallet…",
   "currentPassword": "Current password",
+  "custom": "Custom",
   "customDataPathWithValue": "Custom DataPath ({path})",
   "@customDataPathWithValue": {
     "placeholders": {
@@ -1171,6 +1175,14 @@
       }
     }
   },
+  "incorrectPasswordTriesLeftRemovedFromDevice": "{count, plural, =1{Incorrect password. 1 try left, then this wallet is removed from this device.} other{Incorrect password. {count} tries left, then this wallet is removed from this device.}}",
+  "@incorrectPasswordTriesLeftRemovedFromDevice": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "initializingWalletPleaseWait": "Initializing wallet, please wait",
   "inputAmountToSend": "Input an amount to send",
   "inputDepositId": "Input the deposit ID",
@@ -1196,6 +1208,7 @@
   "invalidSwap": "Invalid swap",
   "invalidSwapSecret": "Invalid swap secret.",
   "invalidUrl": "Invalid URL",
+  "invalidWalletConnectLink": "This is not a valid WalletConnect link.",
   "issue": "Issue",
   "issueFee": "Issue fee",
   "issuedByYou": "Issued by you",
@@ -1545,6 +1558,7 @@
   "off": "Off",
   "offReceiveEachTransactionByHand": "Off: receive each transaction by hand",
   "offline": "Offline",
+  "offUntilWalletIsBackedUp": "Off until this wallet is backed up",
   "oldest": "Oldest",
   "on": "On",
   "onByDefaultWalletDeletedAfterLimit": "On by default. The wallet file is deleted after the limit. Back up the seed first.",
@@ -1564,7 +1578,9 @@
     }
   },
   "openWallet": "Open wallet",
+  "operatingSystem": "Operating system",
   "options": "Options",
+  "osVersion": "OS version",
   "otherAddresses": "Other addresses",
   "owner": "Owner",
   "p2pSeedersOptional": "P2P seeders (optional)",

@@ -194,24 +194,28 @@ class _SyriusSegmentedControlState<T> extends State<SyriusSegmentedControl<T>> {
               ? SystemMouseCursors.click
               : SystemMouseCursors.basic,
           onTap: widget.enabled ? () => widget.onChanged(option.value) : null,
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: widget.compact ? 11 : 14,
-              vertical: widget.compact ? 5 : 5.5,
-            ),
+          // The border is painted without adding padding, so the segment keeps
+          // the same size once the sliding thumb replaces this background.
+          child: DecoratedBox(
             decoration: (showStaticActiveBg && isActive)
                 ? BoxDecoration(
                     color: tokens.surfaceLevel3,
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(color: tokens.border),
                   )
-                : null,
-            child: Text(
-              option.label,
-              style: TextStyle(
-                fontSize: widget.compact ? 12 : 13,
-                fontWeight: isActive ? FontWeight.w500 : FontWeight.w400,
-                color: isActive ? tokens.textPrimary : tokens.textSecondary,
+                : const BoxDecoration(),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.compact ? 11 : 14,
+                vertical: widget.compact ? 5 : 5.5,
+              ),
+              child: Text(
+                option.label,
+                style: TextStyle(
+                  fontSize: widget.compact ? 12 : 13,
+                  fontWeight: isActive ? FontWeight.w500 : FontWeight.w400,
+                  color: isActive ? tokens.textPrimary : tokens.textSecondary,
+                ),
               ),
             ),
           ),

@@ -6,13 +6,16 @@ import 'package:bloc_test/bloc_test.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:zenon_syrius_wallet_flutter/main.dart';
 import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/settings_security/settings_security.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_backup/wallet_backup.dart';
 import 'package:zenon_syrius_wallet_flutter/services/nom_service.dart';
 import 'package:zenon_syrius_wallet_flutter/services/shared_prefs_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/constants.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/functions.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/global.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/init_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockSharedPrefsService extends Mock implements SharedPrefsService {}
@@ -68,6 +71,25 @@ void main() {
         errorTitles.add(title);
       },
     );
+
+    test('starts with auto-erase off for a wallet that is not backed up', () {
+      final SharedPrefsService? previousPrefs = sharedPrefsService;
+      addTearDown(() => sharedPrefsService = previousPrefs);
+      sharedPrefsService = prefs;
+      final String? previousPath = kWalletPath;
+      addTearDown(() => kWalletPath = previousPath);
+      kWalletPath = '/tmp/unbacked_wallet';
+      kAutoEraseWalletEnabled = null;
+      when(
+        () => prefs.get(walletBackupStatusStorageKey(kWalletPath)!),
+      ).thenReturn('{"isBackedUp":false}');
+
+      final SettingsSecurityBloc bloc = SettingsSecurityBloc(
+        prefsService: prefs,
+      );
+      addTearDown(bloc.close);
+      expect(bloc.state.autoEraseAttempts, 0);
+    });
 
     blocTest<SettingsSecurityBloc, SettingsSecurityState>(
       'updates and persists auto-lock interval',
@@ -798,6 +820,99 @@ void main() {
         expect(errorTitles, isEmpty);
       },
     );
+
+    group('first auto-erase choice for a wallet that is not backed up', () {
+      late Map<String, dynamic> stored;
+      late Set<Object?> failingWrites;
+
+      setUp(() {
+        final SharedPrefsService? previousPrefs = sharedPrefsService;
+        addTearDown(() => sharedPrefsService = previousPrefs);
+        sharedPrefsService = prefs;
+        stored = <String, dynamic>{};
+        failingWrites = <Object?>{};
+        kAutoEraseWalletLimit = null;
+        kAutoEraseWalletEnabled = null;
+        when(
+          () => prefs.get(
+            any(),
+            defaultValue: any<dynamic>(named: 'defaultValue'),
+          ),
+        ).thenAnswer(
+          (Invocation inv) => stored.containsKey(inv.positionalArguments.first)
+              ? stored[inv.positionalArguments.first]
+              : inv.namedArguments[#defaultValue],
+        );
+        when(() => prefs.put(any(), any<dynamic>())).thenAnswer((
+          Invocation inv,
+        ) async {
+          final String key = inv.positionalArguments[0] as String;
+          final dynamic value = inv.positionalArguments[1];
+          if (failingWrites.contains((key, value))) {
+            throw Exception('disk full');
+          }
+          stored[key] = value;
+        });
+      });
+
+      Future<SettingsSecurityBloc> choose(double attempts) async {
+        final SettingsSecurityBloc bloc = buildBloc(
+          initialAutoEraseAttempts: 0,
+        );
+        addTearDown(bloc.close);
+        bloc.add(
+          SettingsSecurityAutoEraseConfirmed(
+            attempts: attempts,
+            notificationTitle: 'Changed',
+            notificationDetails: 'Now $attempts',
+            errorTitle: 'Save failed',
+          ),
+        );
+        await bloc.stream.firstWhere(
+          (SettingsSecurityState s) => !s.isConfirmingAutoErase,
+        );
+        await Future<void>.delayed(Duration.zero);
+        return bloc;
+      }
+
+      for (final double attempts in <double>[3, 5]) {
+        test('of $attempts stays unset after a restart when saving the choice '
+            'fails', () async {
+          failingWrites.add((kAutoEraseEnabledKey, true));
+          final SettingsSecurityBloc bloc = await choose(attempts);
+          expect(bloc.state.autoEraseAttempts, 0);
+          expect(errorTitles, <String>['Save failed']);
+
+          InitUtils.setAutoEraseWalletNumAttemptsForTesting();
+          expect(kAutoEraseWalletEnabled, isNull);
+        });
+
+        test('of $attempts stays unset after a restart when saving the limit '
+            'fails', () async {
+          failingWrites.add((kAutoEraseNumAttemptsKey, attempts));
+          final SettingsSecurityBloc bloc = await choose(attempts);
+          expect(bloc.state.autoEraseAttempts, 0);
+          expect(errorTitles, <String>['Save failed']);
+
+          InitUtils.setAutoEraseWalletNumAttemptsForTesting();
+          expect(kAutoEraseWalletEnabled, isNull);
+        });
+      }
+
+      test('shows what is stored when undoing a failed save fails '
+          'too', () async {
+        failingWrites
+          ..add((kAutoEraseNumAttemptsKey, 5.0))
+          ..add((kAutoEraseEnabledKey, null));
+        final SettingsSecurityBloc bloc = await choose(5);
+        expect(bloc.state.autoEraseAttempts, 3);
+        expect(kAutoEraseWalletEnabled, isTrue);
+
+        InitUtils.setAutoEraseWalletNumAttemptsForTesting();
+        expect(kAutoEraseWalletEnabled, isTrue);
+        expect(kAutoEraseWalletLimit, 3);
+      });
+    });
 
     test('rolls back persisted auto-erase threshold when enabling fails '
         'so startup restores committed policy', () async {

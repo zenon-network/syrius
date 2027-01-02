@@ -17,6 +17,9 @@ class _CustomAppLocalizations extends AppLocalizationsEn {
   String get incorrectPassword => '[L10N] incorrectPassword';
 
   @override
+  String get invalidWalletConnectLink => '[L10N] invalidWalletConnectLink';
+
+  @override
   String get walletNotUnlocked => '[L10N] walletNotUnlocked';
 
   @override

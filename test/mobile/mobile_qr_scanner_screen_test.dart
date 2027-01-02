@@ -69,6 +69,8 @@ void main() {
         await tester.tap(find.text('Open Scanner'));
         await tester.pumpAndSettle();
         expect(find.byType(MobileQrScannerScreen), findsOneWidget);
+        expect(find.textContaining('Camera access is off'), findsOneWidget);
+        expect(find.textContaining('MobileScannerErrorCode'), findsNothing);
 
         await tester.pump(const Duration(seconds: 2));
         await tester.pumpAndSettle();

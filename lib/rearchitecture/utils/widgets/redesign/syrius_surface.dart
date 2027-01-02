@@ -238,51 +238,55 @@ class _SyriusHeroBannerState extends State<SyriusHeroBanner>
     Widget buildLightField(double t) {
       final double dx = (t - 0.5) * 0.14;
       final double dy = (t - 0.5) * 0.10;
-      final double angle = t * (6 * math.pi / 180);
+      // Rotate the gradients, not their boxes, so the field always fills the
+      // banner to its corners.
+      final GradientRotation rotation = GradientRotation(
+        t * (6 * math.pi / 180),
+      );
 
-      return Transform.rotate(
-        angle: angle,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(-0.42 + dx, -0.22 + dy),
-                  radius: 0.85,
-                  colors: <Color>[
-                    tokens.znnBrand.withValues(alpha: greenAlpha),
-                    Colors.transparent,
-                  ],
-                ),
+      return Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(-0.42 + dx, -0.22 + dy),
+                radius: 0.85,
+                transform: rotation,
+                colors: <Color>[
+                  tokens.znnBrand.withValues(alpha: greenAlpha),
+                  Colors.transparent,
+                ],
               ),
             ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(0.44 - dx, 0.22 - dy),
-                  radius: 0.88,
-                  colors: <Color>[
-                    tokens.qsrBlue.withValues(alpha: blueAlpha),
-                    Colors.transparent,
-                  ],
-                ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(0.44 - dx, 0.22 - dy),
+                radius: 0.88,
+                transform: rotation,
+                colors: <Color>[
+                  tokens.qsrBlue.withValues(alpha: blueAlpha),
+                  Colors.transparent,
+                ],
               ),
             ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(0.0 + dx * 0.6, 0.85 - dy),
-                  radius: 0.80,
-                  colors: <Color>[
-                    tokens.ztsMagenta.withValues(alpha: pinkAlpha),
-                    Colors.transparent,
-                  ],
-                ),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(0.0 + dx * 0.6, 0.85 - dy),
+                radius: 0.80,
+                transform: rotation,
+                colors: <Color>[
+                  tokens.ztsMagenta.withValues(alpha: pinkAlpha),
+                  Colors.transparent,
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 

@@ -9,6 +9,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as path;
 import 'package:zenon_syrius_wallet_flutter/l10n/app_localizations.dart';
 import 'package:zenon_syrius_wallet_flutter/main.dart';
+import 'package:zenon_syrius_wallet_flutter/model/model.dart';
 import 'package:zenon_syrius_wallet_flutter/platform/platform.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/features.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/utils.dart';
@@ -20,6 +21,15 @@ import 'package:zenon_syrius_wallet_flutter/widgets/main_app_container.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class _MockWalletFile extends Mock implements WalletFile {}
+
+class _InMemoryNotificationsRepository extends Fake
+    implements NotificationsRepository {
+  @override
+  Future<void> addNotification(
+    WalletNotification notification, {
+    int maxEntries = 0,
+  }) async {}
+}
 
 class _BiometricSuccessAuthService implements MobileAuthService {
   const _BiometricSuccessAuthService();
@@ -308,6 +318,80 @@ void main() {
           expect(field.controller!.text, isEmpty);
         } finally {
           await bloc.close();
+        }
+      },
+    );
+
+    testWidgets(
+      'dismisses the wrong-password banner after unlocking, and keeps an '
+      'unrelated one',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final NotificationsBloc notifications = NotificationsBloc(
+          repository: _InMemoryNotificationsRepository(),
+          isDesktopPlatformCheck: () => false,
+        );
+        sl.registerSingleton<NotificationsBloc>(notifications);
+        int unlocks = 0;
+        final WalletUnlockBloc bloc = WalletUnlockBloc(
+          afterUnlockCallback: (_) async => unlocks++,
+          afterInitCallback: () {},
+          decryptWallet: (_, String password) async => password == 'right'
+              ? _MockWalletFile()
+              : throw IncorrectPasswordException(),
+          initWalletAfterDecryption: (_) async {},
+          getWalletPath: () => '/tmp/wallet',
+          setWalletFile: (_) {},
+          isWalletInitCompleted: () => true,
+          getNumFailedAttempts: () => 0,
+          saveNumFailedAttempts: (_) async {},
+          getAutoEraseWalletLimit: () => 3,
+          onFetchBalances: () {},
+          onCatchUpAutoReceive: () async {},
+          onUnlockWeb3WalletSession: (_, _) async {},
+        );
+
+        try {
+          await tester.pumpWidget(
+            _buildTestApp(
+              LockTabChild(
+                (_) async {},
+                () {},
+                unlockBloc: bloc,
+                discoverWallets: () async => const <WalletFileMetadata>[],
+              ),
+            ),
+          );
+          Future<void> unlockWith(String password) async {
+            await _enterCurrentPassword(tester, password);
+            await tester.tap(find.byKey(const Key('wallet_unlock_button')));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+
+          await unlockWith('wrong');
+          expect(
+            notifications.state.activeNotification?.title,
+            'Incorrect password',
+          );
+
+          await unlockWith('right');
+          expect(bloc.state.status, WalletUnlockStatus.success);
+          expect(notifications.state.activeNotification, isNull);
+
+          await notifications.addErrorNotification('Offline', 'Node error');
+          await unlockWith('right');
+          expect(unlocks, 2);
+          expect(notifications.state.activeNotification?.title, 'Node error');
+        } finally {
+          await sl.unregister<NotificationsBloc>();
+          await bloc.close();
+          // Awaiting this would hang: its sequential() transformer waits on a
+          // future outside the test's fake clock.
+          unawaited(notifications.close());
         }
       },
     );

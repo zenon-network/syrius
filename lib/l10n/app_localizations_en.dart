@@ -363,6 +363,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cacheDeletionFailed => 'Cache deletion failed';
 
   @override
+  String get cameraAccessOffTurnOnInSettings =>
+      'Camera access is off. Turn it on in your device settings.';
+
+  @override
+  String get cameraCouldNotBeStarted => 'The camera could not be started.';
+
+  @override
+  String get cameraNotAvailableOnThisDevice =>
+      'No camera is available on this device.';
+
+  @override
   String get cameraQrScanner => 'Camera QR Scanner';
 
   @override
@@ -821,6 +832,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get currentPassword => 'Current password';
+
+  @override
+  String get custom => 'Custom';
 
   @override
   String customDataPathWithValue(String path) {
@@ -1810,6 +1824,19 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String incorrectPasswordTriesLeftRemovedFromDevice(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Incorrect password. $count tries left, then this wallet is removed from this device.',
+      one:
+          'Incorrect password. 1 try left, then this wallet is removed from this device.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get initializingWalletPleaseWait => 'Initializing wallet, please wait';
 
   @override
@@ -1867,6 +1894,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get invalidUrl => 'Invalid URL';
+
+  @override
+  String get invalidWalletConnectLink =>
+      'This is not a valid WalletConnect link.';
 
   @override
   String get issue => 'Issue';
@@ -2389,6 +2420,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get offline => 'Offline';
 
   @override
+  String get offUntilWalletIsBackedUp => 'Off until this wallet is backed up';
+
+  @override
   String get oldest => 'Oldest';
 
   @override
@@ -2430,7 +2464,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get openWallet => 'Open wallet';
 
   @override
+  String get operatingSystem => 'Operating system';
+
+  @override
   String get options => 'Options';
+
+  @override
+  String get osVersion => 'OS version';
 
   @override
   String get otherAddresses => 'Other addresses';

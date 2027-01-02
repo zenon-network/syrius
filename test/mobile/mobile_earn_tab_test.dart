@@ -58,6 +58,16 @@ class _MockUncollectedStakingRewardsBloc
 class _MockCancelStakeBloc extends MockBloc<CancelStakeEvent, CancelStakeState>
     implements CancelStakeBloc {}
 
+class _FakePillarInfoList extends Fake implements PillarInfoList {
+  _FakePillarInfoList({required this.count, required this.list});
+
+  @override
+  final int count;
+
+  @override
+  final List<PillarInfo> list;
+}
+
 class _MockPillarsBloc
     extends MockBloc<InfiniteListEvent, InfiniteListState<PillarInfo>>
     implements PillarsBloc {}
@@ -994,6 +1004,68 @@ void main() {
 
         expect(cancelButton, findsOneWidget);
         expect(find.text('Unlocked'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'loads every pillar in one request and estimates APR straight away',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final List<PillarInfo> network = List<PillarInfo>.generate(
+          30,
+          makePillar,
+        );
+        when(
+          () => mockPillarApi.getAll(
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).thenAnswer((Invocation call) async {
+          final int pageIndex = call.namedArguments[#pageIndex] as int;
+          final int pageSize = call.namedArguments[#pageSize] as int;
+          return _FakePillarInfoList(
+            count: network.length,
+            list: network
+                .skip(pageIndex * pageSize)
+                .take(pageSize)
+                .toList(growable: false),
+          );
+        });
+
+        await tester.pumpWidget(
+          wrapTab(
+            MobileEarnTab(
+              initialSection: MobileEarnSection.pillars,
+              network: WalletNetwork.zenon(
+                rpcUrl: 'wss://my.hc1node.com:35998',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        verify(
+          () => mockPillarApi.getAll(
+            pageIndex: any(named: 'pageIndex'),
+            pageSize: any(named: 'pageSize'),
+          ),
+        ).called(1);
+        expect(find.textContaining('· — ·'), findsNothing);
+        expect(find.textContaining(RegExp(r'\d% · \d+\.\d% ·')), findsWidgets);
+
+        // Search reaches a pillar far beyond the first ten.
+        await tester.enterText(
+          find.byKey(const Key('mobile_pillars_search_field')),
+          'Pillar-29',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('mobile_pillar_row_Pillar-29')),
+          findsOneWidget,
+        );
       },
     );
   });

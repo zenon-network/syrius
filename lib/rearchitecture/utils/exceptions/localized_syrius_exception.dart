@@ -169,6 +169,9 @@ enum SyriusErrorCode {
 
   /// A remote node URL failed validation or used unencrypted `ws://`.
   remoteNodeRequiresWss,
+
+  /// The pasted or scanned text is not a WalletConnect v2 pairing link.
+  invalidWalletConnectLink,
 }
 
 /// A [SyriusException] backed by a typed [SyriusErrorCode] so BLoCs and
@@ -354,6 +357,7 @@ class LocalizedSyriusException extends SyriusException {
         l10n.hardwareWalletsNotSupportedOnMobile,
       SyriusErrorCode.remoteNodeRequiresWss =>
         l10n.remoteNodesMustUseEncryptedWss,
+      SyriusErrorCode.invalidWalletConnectLink => l10n.invalidWalletConnectLink,
     };
   }
 

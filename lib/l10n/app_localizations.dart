@@ -706,6 +706,24 @@ abstract class AppLocalizations {
   /// **'Cache deletion failed'**
   String get cacheDeletionFailed;
 
+  /// No description provided for @cameraAccessOffTurnOnInSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Camera access is off. Turn it on in your device settings.'**
+  String get cameraAccessOffTurnOnInSettings;
+
+  /// No description provided for @cameraCouldNotBeStarted.
+  ///
+  /// In en, this message translates to:
+  /// **'The camera could not be started.'**
+  String get cameraCouldNotBeStarted;
+
+  /// No description provided for @cameraNotAvailableOnThisDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'No camera is available on this device.'**
+  String get cameraNotAvailableOnThisDevice;
+
   /// No description provided for @cameraQrScanner.
   ///
   /// In en, this message translates to:
@@ -1431,6 +1449,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Current password'**
   String get currentPassword;
+
+  /// No description provided for @custom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get custom;
 
   /// No description provided for @customDataPathWithValue.
   ///
@@ -3032,6 +3056,12 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{Incorrect password. 1 try left, then this wallet is removed from this computer.} other{Incorrect password. {count} tries left, then this wallet is removed from this computer.}}'**
   String incorrectPasswordTriesLeftRemoved(int count);
 
+  /// No description provided for @incorrectPasswordTriesLeftRemovedFromDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Incorrect password. 1 try left, then this wallet is removed from this device.} other{Incorrect password. {count} tries left, then this wallet is removed from this device.}}'**
+  String incorrectPasswordTriesLeftRemovedFromDevice(int count);
+
   /// No description provided for @initializingWalletPleaseWait.
   ///
   /// In en, this message translates to:
@@ -3139,6 +3169,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Invalid URL'**
   String get invalidUrl;
+
+  /// No description provided for @invalidWalletConnectLink.
+  ///
+  /// In en, this message translates to:
+  /// **'This is not a valid WalletConnect link.'**
+  String get invalidWalletConnectLink;
 
   /// No description provided for @issue.
   ///
@@ -4011,6 +4047,12 @@ abstract class AppLocalizations {
   /// **'Offline'**
   String get offline;
 
+  /// No description provided for @offUntilWalletIsBackedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Off until this wallet is backed up'**
+  String get offUntilWalletIsBackedUp;
+
   /// No description provided for @oldest.
   ///
   /// In en, this message translates to:
@@ -4083,11 +4125,23 @@ abstract class AppLocalizations {
   /// **'Open wallet'**
   String get openWallet;
 
+  /// No description provided for @operatingSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'Operating system'**
+  String get operatingSystem;
+
   /// No description provided for @options.
   ///
   /// In en, this message translates to:
   /// **'Options'**
   String get options;
+
+  /// No description provided for @osVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'OS version'**
+  String get osVersion;
 
   /// No description provided for @otherAddresses.
   ///

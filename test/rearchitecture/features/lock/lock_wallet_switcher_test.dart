@@ -561,7 +561,6 @@ void main() {
           onFetchBalances: () {},
           sendErrorNotification: (_, _) async {},
           clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
           prefsService: fakePrefs,
         );
         try {
@@ -597,7 +596,6 @@ void main() {
           getWalletPath: () => walletA.path,
           getAutoEraseWalletLimit: () => 3,
           clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
           prefsService: fakePrefs,
         );
         try {
@@ -653,7 +651,6 @@ void main() {
           },
           getAutoEraseWalletLimit: () => 3,
           clearBiometricCredential: () async {},
-          clearWalletBackupStatus: () async {},
           prefsService: fakePrefs,
         );
         try {
@@ -720,7 +717,6 @@ void main() {
         getWalletPath: () => walletA.path,
         getAutoEraseWalletLimit: () => 3,
         clearBiometricCredential: () async {},
-        clearWalletBackupStatus: () async {},
         prefsService: fakePrefs,
       );
       try {

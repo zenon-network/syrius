@@ -65,6 +65,20 @@ class NotificationUtils {
       ? error.localizedMessage(l10n)
       : error.toString();
 
+  /// Dismisses the visible banner if it is an error with one of [titles].
+  ///
+  /// Other banners, and the stored notification history, are left unchanged.
+  static Future<void> dismissErrorNotification(Set<String> titles) async {
+    final WalletNotification? active = activeNotification();
+    if (active?.type != NotificationType.error ||
+        !titles.contains(active?.title)) {
+      return;
+    }
+    // Tied to the checked banner, so a newer one that is still queued stays.
+    final NotificationsBloc bloc = sl<NotificationsBloc>();
+    await bloc.dismissNotification(revision: bloc.state.revision);
+  }
+
   /// Returns the currently active notification banner, if any.
   static WalletNotification? activeNotification() =>
       sl.isRegistered<NotificationsBloc>()

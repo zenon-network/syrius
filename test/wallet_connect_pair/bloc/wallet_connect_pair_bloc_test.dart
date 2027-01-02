@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/features/wallet_connect_pair/wallet_connect_pair.dart';
+import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
 import 'package:zenon_syrius_wallet_flutter/services/i_web3wallet_service.dart';
 import 'package:zenon_syrius_wallet_flutter/utils/wallet_connect_uri_utils.dart';
 
@@ -116,7 +117,9 @@ void main() {
             .having(
               (WalletConnectPairState s) => s.error,
               'error',
-              isA<FormatException>(),
+              LocalizedSyriusException(
+                SyriusErrorCode.invalidWalletConnectLink,
+              ),
             )
             .having(
               (WalletConnectPairState s) => s.errorCount,

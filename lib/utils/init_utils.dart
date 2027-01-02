@@ -660,15 +660,23 @@ class InitUtils {
   }
 
   static void _setAutoEraseWalletNumAttempts() {
-    kAutoEraseWalletLimit = sharedPrefsService!.get(
+    final Object? storedLimit = sharedPrefsService!.get(
       kAutoEraseNumAttemptsKey,
-      defaultValue: kAutoEraseNumAttemptsDefault,
     );
-    kAutoEraseWalletEnabled = sharedPrefsService!.get(
-      kAutoEraseEnabledKey,
-      defaultValue: (kAutoEraseWalletLimit ?? kAutoEraseNumAttemptsDefault) > 0,
-    );
+    final Object? storedEnabled = sharedPrefsService!.get(kAutoEraseEnabledKey);
+    kAutoEraseWalletLimit = storedLimit is num
+        ? storedLimit.toDouble()
+        : kAutoEraseNumAttemptsDefault;
+    // Older releases stored only the limit, so a stored limit is also a choice.
+    kAutoEraseWalletEnabled = storedEnabled is bool
+        ? storedEnabled
+        : (storedLimit is num ? storedLimit > 0 : null);
   }
+
+  /// Loads the auto-erase settings without the rest of [initApp].
+  @visibleForTesting
+  static void setAutoEraseWalletNumAttemptsForTesting() =>
+      _setAutoEraseWalletNumAttempts();
 
   static Future<void> _setAutoLockWalletTimeInterval({
     PlatformCapabilities? capabilities,

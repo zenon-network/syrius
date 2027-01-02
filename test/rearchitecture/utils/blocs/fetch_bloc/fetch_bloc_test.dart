@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/blocs/fetch_bloc/fetch_bloc.dart';
 import 'package:zenon_syrius_wallet_flutter/rearchitecture/utils/exceptions/exceptions.dart';
+import 'package:zenon_syrius_wallet_flutter/utils/node_utils.dart';
 import 'package:znn_sdk_dart/znn_sdk_dart.dart';
 
 class MockZenon extends Mock implements Zenon {}
@@ -103,5 +104,76 @@ void main() {
         ),
       ],
     );
+
+    group('when a node connects', () {
+      Future<int> fetchCountAfterConnecting(
+        Future<TestData> Function() firstResponse,
+      ) async {
+        int fetchCount = 0;
+        final TestFetchBloc bloc = TestFetchBloc(
+          zenon: mockZenon,
+          getDataCallback: (Address address) {
+            expect(address, emptyAddress);
+            fetchCount++;
+            return fetchCount == 1
+                ? firstResponse()
+                : Future<TestData>.value(testData);
+          },
+        );
+        addTearDown(bloc.close);
+        bloc.add(FetchRequestData(address: emptyAddress));
+        await bloc.stream.first;
+
+        NodeUtils.notifyNodeConnectedForTesting();
+        await pumpEventQueue();
+        if (fetchCount == 2) {
+          expect(bloc.state, FetchPopulated<TestData>(data: testData));
+        }
+        return fetchCount;
+      }
+
+      test('retries a request that failed without a connection', () async {
+        expect(
+          await fetchCountAfterConnecting(
+            () async => throw Exception('No connection to the full node'),
+          ),
+          2,
+        );
+      });
+
+      test('does not repeat a request that succeeded', () async {
+        expect(await fetchCountAfterConnecting(() async => testData), 1);
+      });
+
+      test('does not repeat a request answered without data', () async {
+        expect(
+          await fetchCountAfterConnecting(
+            () async => throw NoRewardsLastWeekException(),
+          ),
+          1,
+        );
+      });
+
+      test('does nothing before the first request or after close', () async {
+        int fetchCount = 0;
+        final TestFetchBloc bloc = TestFetchBloc(
+          zenon: mockZenon,
+          getDataCallback: (_) async {
+            fetchCount++;
+            throw Exception('No connection to the full node');
+          },
+        );
+        NodeUtils.notifyNodeConnectedForTesting();
+        await pumpEventQueue();
+        expect(fetchCount, 0);
+
+        bloc.add(FetchRequestData(address: emptyAddress));
+        await bloc.stream.first;
+        await bloc.close();
+        NodeUtils.notifyNodeConnectedForTesting();
+        await pumpEventQueue();
+        expect(fetchCount, 1);
+      });
+    });
   });
 }

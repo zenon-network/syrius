@@ -401,7 +401,9 @@ class _ViewState extends State<_View> {
       final String existingName = existing.displayName;
       setState(() {
         _isCheckingDuplicate = false;
-        _inlineError = context.l10n.walletAlreadyOnThisComputer(existingName);
+        _inlineError = platformCapabilities.isMobile
+            ? context.l10n.walletAlreadyOnThisDevice(existingName)
+            : context.l10n.walletAlreadyOnThisComputer(existingName);
       });
       return;
     }

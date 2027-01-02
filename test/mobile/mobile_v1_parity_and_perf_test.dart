@@ -1420,6 +1420,231 @@ void main() {
   });
 
   group('PR 2 — Settings, Node, WalletConnect & Shared Viewport Polish', () {
+    for (final String control in <String>['switch', 'attempt limit']) {
+      testWidgets('MobileSettingsTab shows the stored auto-erase state when a '
+          'first choice made with the $control fails to save', (
+        WidgetTester tester,
+      ) async {
+        final bool? previousEnabled = kAutoEraseWalletEnabled;
+        final double? previousLimit = kAutoEraseWalletLimit;
+        addTearDown(() {
+          kAutoEraseWalletEnabled = previousEnabled;
+          kAutoEraseWalletLimit = previousLimit;
+        });
+        final _SelectiveFailSharedPrefsService failingPrefs =
+            _SelectiveFailSharedPrefsService();
+        sharedPrefsService = failingPrefs;
+        final NotificationsBloc notifications = NotificationsBloc(
+          repository: _InMemoryNotificationsRepo(),
+        );
+        if (sl.isRegistered<NotificationsBloc>()) {
+          final NotificationsBloc previous = sl<NotificationsBloc>();
+          await sl.unregister<NotificationsBloc>();
+          addTearDown(() => sl.registerSingleton<NotificationsBloc>(previous));
+        }
+        sl.registerSingleton<NotificationsBloc>(notifications);
+        addTearDown(() => sl.unregister<NotificationsBloc>());
+        kAutoEraseWalletEnabled = null;
+        kAutoEraseWalletLimit = null;
+        final WalletBackupStore store = WalletBackupStore(
+          walletPathProvider: () => '/wallets/unbacked',
+        );
+        await store.markCreatedUnbacked();
+        final WalletBackupStatusCubit backupCubit = WalletBackupStatusCubit(
+          store: store,
+          derivedAddressesProvider: () => const <String>[],
+        );
+        addTearDown(backupCubit.close);
+        final AppUiPreferencesNotifier prefs = AppUiPreferencesNotifier(
+          loadImmediately: false,
+        );
+        addTearDown(prefs.dispose);
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        addTearDown(themeNotifier.dispose);
+        final TextScalingNotifier scaleNotifier = TextScalingNotifier();
+        addTearDown(scaleNotifier.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileSettingsTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onChangeAutoLockTime: () async {},
+                mobileAuthService: _FakeMobileAuthService(),
+                mobilePrivacyScreenService: MobilePrivacyScreenService(
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                  applyNativeFlag: ({required bool enabled}) async {},
+                ),
+                listWalletFiles: () async => const <WalletFileEntry>[],
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<WalletBackupStatusCubit>.value(value: backupCubit),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: prefs,
+              ),
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: scaleNotifier,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder autoErase = find.byKey(
+          const Key('mobile_settings_auto_erase_switch'),
+        );
+        bool isOn() => tester.widget<SwitchListTile>(autoErase).value;
+        await tester.scrollUntilVisible(
+          autoErase,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        final Finder target = control == 'switch'
+            ? autoErase
+            : find.descendant(
+                of: find.byKey(
+                  const Key('mobile_settings_auto_erase_attempts_control'),
+                ),
+                matching: find.text('5'),
+              );
+
+        Future<void> expectFailedSave({
+          required bool Function(String key, dynamic value) failsWhen,
+          required bool storedAsOn,
+        }) async {
+          failingPrefs.shouldFailPut = failsWhen;
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+          expect(
+            notifications.state.activeNotification?.type,
+            NotificationType.error,
+          );
+          expect(isOn(), storedAsOn);
+
+          // What a restart loads must match what the switch shows.
+          InitUtils.setAutoEraseWalletNumAttemptsForTesting();
+          expect(kAutoEraseWalletEnabled ?? false, storedAsOn);
+        }
+
+        // One write fails and undoing the save works.
+        for (final String failingKey in <String>[
+          kAutoEraseEnabledKey,
+          kAutoEraseNumAttemptsKey,
+        ]) {
+          await expectFailedSave(
+            failsWhen: (String key, dynamic value) =>
+                key == failingKey && value != null,
+            storedAsOn: false,
+          );
+        }
+
+        // Storage stops working, so undoing the save fails too.
+        for (final int workingWrites in <int>[0, 1]) {
+          int writes = 0;
+          await expectFailedSave(
+            failsWhen: (String key, dynamic value) => writes++ >= workingWrites,
+            storedAsOn: workingWrites > 0,
+          );
+        }
+      });
+    }
+
+    testWidgets(
+      'MobileSettingsTab keeps auto-erase off until the wallet is backed up',
+      (WidgetTester tester) async {
+        final bool? previousEnabled = kAutoEraseWalletEnabled;
+        final double? previousLimit = kAutoEraseWalletLimit;
+        addTearDown(() {
+          kAutoEraseWalletEnabled = previousEnabled;
+          kAutoEraseWalletLimit = previousLimit;
+        });
+        kAutoEraseWalletEnabled = null;
+        kAutoEraseWalletLimit = null;
+        final WalletBackupStore store = WalletBackupStore(
+          walletPathProvider: () => '/wallets/unbacked',
+        );
+        await store.markCreatedUnbacked();
+        final WalletBackupStatusCubit backupCubit = WalletBackupStatusCubit(
+          store: store,
+          derivedAddressesProvider: () => const <String>[],
+        );
+        addTearDown(backupCubit.close);
+        final AppUiPreferencesNotifier prefs = AppUiPreferencesNotifier(
+          loadImmediately: false,
+        );
+        addTearDown(prefs.dispose);
+        final AppThemeNotifier themeNotifier = AppThemeNotifier();
+        addTearDown(themeNotifier.dispose);
+        final TextScalingNotifier scaleNotifier = TextScalingNotifier();
+        addTearDown(scaleNotifier.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: MobileSettingsTab(
+                network: WalletNetwork.zenon(
+                  rpcUrl: 'wss://my.hc1node.com:35998',
+                ),
+                onChangeAutoLockTime: () async {},
+                mobileAuthService: _FakeMobileAuthService(),
+                mobilePrivacyScreenService: MobilePrivacyScreenService(
+                  capabilities: const RuntimePlatformCapabilities.ios(),
+                  applyNativeFlag: ({required bool enabled}) async {},
+                ),
+                listWalletFiles: () async => const <WalletFileEntry>[],
+              ),
+            ),
+            providers: <SingleChildWidget>[
+              BlocProvider<WalletBackupStatusCubit>.value(value: backupCubit),
+              ChangeNotifierProvider<AppUiPreferencesNotifier>.value(
+                value: prefs,
+              ),
+              ChangeNotifierProvider<AppThemeNotifier>.value(
+                value: themeNotifier,
+              ),
+              ChangeNotifierProvider<TextScalingNotifier>.value(
+                value: scaleNotifier,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder autoErase = find.byKey(
+          const Key('mobile_settings_auto_erase_switch'),
+        );
+        bool isOn() => tester.widget<SwitchListTile>(autoErase).value;
+        await tester.scrollUntilVisible(
+          autoErase,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(isOn(), isFalse);
+        expect(find.text('Off until this wallet is backed up'), findsOneWidget);
+
+        await backupCubit.markBackedUp();
+        await tester.pumpAndSettle();
+        expect(isOn(), isTrue);
+        expect(
+          find.text('Erase after 3 failed password attempts'),
+          findsOneWidget,
+        );
+        expect(sharedPrefsService!.get(kAutoEraseEnabledKey), isNull);
+
+        await tester.tap(autoErase);
+        await tester.pumpAndSettle();
+        expect(isOn(), isFalse);
+        expect(find.text('Off until this wallet is backed up'), findsNothing);
+        expect(sharedPrefsService!.get(kAutoEraseEnabledKey), isFalse);
+      },
+    );
+
     testWidgets(
       'MobileSettingsTab exposes Display controls, Auto-erase picker, Contacts '
       'tile, Delete cache, and About details/licences',
@@ -1478,6 +1703,19 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(attemptsCtrl, findsOneWidget);
+        // Auto-erase lines up with the auto-lock control below it.
+        final Finder autoLockCtrl = find.byKey(
+          const Key('mobile_settings_auto_lock_control'),
+        );
+        await tester.scrollUntilVisible(
+          autoLockCtrl,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(
+          tester.getTopLeft(attemptsCtrl).dx,
+          tester.getTopLeft(autoLockCtrl).dx,
+        );
 
         // Contacts & Delete cache tiles
         final Finder contactsTile = find.byKey(
@@ -1542,6 +1780,12 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(find.text('Syrius $kWalletVersion'), findsOneWidget);
+        // Tests run without the SYRIUS_GIT_* defines, so there is no commit to
+        // show and no stray separator either.
+        expect(
+          find.byKey(const Key('mobile_about_commit_text')),
+          findsNothing,
+        );
         final Finder licencesTile = find.byKey(
           const Key('mobile_settings_licences_tile'),
         );

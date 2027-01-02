@@ -33,7 +33,8 @@ int? kNumFailedUnlockAttempts;
 /// Maximum failed unlock attempts allowed before erasing the wallet.
 double? kAutoEraseWalletLimit;
 
-/// Whether auto-erasing the wallet after failed unlock attempts is enabled.
+/// Whether the user turned auto-erase after failed unlock attempts on or off,
+/// or `null` if they never chose. `effectiveAutoEraseLimit` has the default.
 bool? kAutoEraseWalletEnabled;
 
 /// Whether post-decryption wallet initialization has completed.
